@@ -390,6 +390,7 @@ export default class GlassSidebar extends View {
     if (this.peeked) closeOverlay(this.peeked);
     this.peeked = null;
     if (this.part === "ask") this.answer(false);
+    if (this.part === "list" && !checking() && shared(NEEDS_YOU) != null) setShared(NEEDS_YOU, null);
   }
 
   answer(yes) {
@@ -1050,7 +1051,8 @@ export default class GlassSidebar extends View {
   }
 
   order(data, folds = new Set()) {
-    const waiting = this.arranged(data, "all", null).sections.find(s => s.status === "blocked")?.cards.map(c => c.lead?.pane).filter(Boolean) ?? [];
+    const cards = this.arranged(data, "all", null).sections.find(s => s.status === "blocked")?.cards ?? [];
+    const waiting = [...new Set(cards.flatMap(c => [c.lead, ...c.rows].filter(r => r?.status === "blocked").map(r => r.pane)))];
     if (!checking() && JSON.stringify(waiting) !== JSON.stringify(shared(NEEDS_YOU) ?? [])) setShared(NEEDS_YOU, waiting);
     const addresses = this.per(data, JSON.stringify(["order", [...folds]]), () => {
       const groups = [...this.arranged(data, "all", null).sections.map(s => [s.status, s.cards.flatMap(c => c.rows)]), ["others", data.cards.flatMap(c => c.rows)]];

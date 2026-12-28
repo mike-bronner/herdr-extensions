@@ -32,7 +32,7 @@ It runs programs. It makes no network requests and writes no files. From Herdr i
 - `/usr/bin/defaults`, to read whether macOS is in dark mode.
 - `/usr/bin/open`, to make macOS ask for permission the first time a copy is refused.
 - `/usr/bin/which`, to find `herdr-app`.
-- `/usr/bin/osascript`, when nothing else posted the banner, and each time Herdr comes to the front, to tell a Dock click from other ways back. That check reads the time since the last mouse press, the pointer's place, the screens, the Dock's settings, and whether the Dock shows. It needs no macOS permission.
+- `/usr/bin/osascript`, when nothing else posted the banner, and each time Herdr comes to the front, to tell a Dock click from other ways back. That check reads the time since the last mouse press, key press and modifier change, the pointer's place, the Dock's settings and item count, and the Dock's window while it shows. It needs no macOS permission.
 - `herdr-app`, when you click a banner.
 
 The Dock badge itself runs no programs. It uses Herdr's own `setBadge`.
@@ -84,7 +84,7 @@ The first time a copy is not allowed to notify, the mod launches it once so macO
 - A layout without the mod's block gets no badge and no banners.
 - AppleScript banners cannot be removed, and clicking one does not show the agent.
 - When `herdr-app` is not on your PATH, clicking a banner only brings Herdr forward.
-- macOS does not tell a mod why Herdr came to the front, so the mod works out a Dock click from a mouse press in the second before, with the pointer on the Dock while it shows. It cannot see which Dock icon was clicked. A click on another Dock item that hands the front back to Herdr, such as closing Launchpad with its own Dock icon, also counts. A Dock click followed at once by a move off the Dock, before the check runs, may not count, and then nothing moves.
+- macOS does not tell a mod why Herdr came to the front, so the mod works out a Dock click from what it can read about a third of a second later: a mouse press in the second before Herdr came forward, no key press or modifier change after it, the Dock showing on one screen, and the pointer still within a tile's depth of that Dock's edge and inside the middle part its own items must cover. It does not know where the press was, only where the pointer is now. It cannot see which Dock icon was clicked, so a click on another Dock item that hands the front back to Herdr, such as closing Launchpad with its own Dock icon, also counts. A Dock click on an icon near the ends of a long Dock, a click followed at once by a move off the Dock, and a Dock whose tile size or items macOS has not stored, do not count, and then nothing moves.
 - Banner text loses any `[`, `(`, `{`, `"`, `<`, `-`, `\` or spaces at its start. terminal-notifier cannot read a value that starts with most of them. A title such as `[WIP] login` shows as `WIP] login`.
 
 ## Tests

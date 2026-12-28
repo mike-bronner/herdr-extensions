@@ -11504,3 +11504,33 @@ test("a folded Needs you section and the rail publish the same order, and the ho
   draw((await mount("peek", { overlay: "o1" })).view);
   assert.ok(!writes.includes(NEEDS_YOU));
 });
+
+test("each Needs you card publishes every pane in it that needs you, its lead first, so a lead that is a sub-agent or a chat's second pane does not hide the card's top-level agent", async () => {
+  livePanes = livePanes.map((p) => (p.pane === "p3" || p.pane === "p7" ? { ...p, status: "blocked" } : p));
+  spread();
+  const { view } = await mount();
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p1", "p3", "p7"]);
+  livePanes = livePanes.map((p) => (p.pane === "p3" ? { ...p, tab: "a1" } : p.pane === "p7" ? { ...p, tab: "a1" } : p));
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p7", "p3", "p1"]);
+});
+
+test("closing the list clears the published order, and while Herdr only checks the mod nothing is published", async () => {
+  const { view } = await mount();
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p1"]);
+  view.close();
+  assert.equal(store.get(NEEDS_YOU), null);
+  const peek = (await mount("peek", { overlay: "o1" })).view;
+  store.set(NEEDS_YOU, ["p1"]);
+  peek.close();
+  assert.deepEqual(store.get(NEEDS_YOU), ["p1"]);
+  store.delete(NEEDS_YOU);
+  writes = [];
+  globalThis.host.checking = () => true;
+  const checked = (await mount()).view;
+  draw(checked);
+  checked.close();
+  assert.ok(!writes.includes(NEEDS_YOU));
+});

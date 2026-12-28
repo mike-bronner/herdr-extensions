@@ -24,7 +24,7 @@ function placeOf({ panes, spaces } = {}) {
 export function firstWaiting(agents, terminals, shown, live) {
   const list = waiting(agents, terminals);
   for (const pane of Array.isArray(shown) ? shown : []) {
-    const found = list.find((a) => a.pane === pane);
+    const found = list.find((a) => a.pane === pane || (Array.isArray(a.panes) && a.panes.includes(pane)));
     if (found) return found;
   }
   const rank = placeOf(live);

@@ -194,3 +194,16 @@ test("sub-agents and agents that do not wait are never the first waiting one, an
   assert.equal(firstWaiting([placed("t1", "working", "p1", "a")], [], ["p1"], live), null);
   assert.equal(firstWaiting(undefined, undefined, undefined, undefined), null);
 });
+
+test("the fallback order puts an earlier tab of a space first, even when its pane comes later in the pane list", () => {
+  const agents = [placed("t2", "blocked", "p2", "b"), placed("t4", "blocked", "p4", "a")];
+  assert.equal(firstWaiting(agents, [], null, live).address, "t4");
+  assert.equal(firstWaiting(agents, [], null, { panes: live.panes, spaces: [{ id: "s1", tabs: [{ id: "b" }, { id: "a" }] }] }).address, "t2");
+});
+
+test("a published pane that shows a chat a second time, or a sub-agent's pane before its card's top-level agent, still finds the first card's waiting one", () => {
+  const chat = { ...placed("t9", "blocked", "p5", "c"), chat: true, panes: ["p5", "p6"] };
+  assert.equal(firstWaiting([placed("t1", "blocked", "p1", "a"), chat], [], ["p6", "p1"], live).address, "t9");
+  const agents = [placed("t7", "blocked", "p7", "b"), placed("t8", "blocked", "p8", "b"), placed("t1", "blocked", "p1", "a")];
+  assert.equal(firstWaiting(agents, [{ address: "t7", parent: "t8" }], ["p7", "p8", "p1"], live).address, "t8");
+});

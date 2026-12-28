@@ -43,12 +43,17 @@ export function chatAgents({ panes, terminals, hosted, spaces }) {
     const host = hostOf(terminals, hosted, p.pane);
     const status = chatStatus(host);
     const address = text(host?.address);
-    if (!status || !address || rows.has(address)) continue;
+    if (!status || !address) continue;
+    if (rows.has(address)) {
+      rows.get(address).panes.push(p.pane);
+      continue;
+    }
     rows.set(address, {
       address,
       status,
       chat: true,
       pane: p.pane,
+      panes: [p.pane],
       tab: p.tab,
       ...(names.get(p.tab) ?? { space_name: "", tab_name: "" }),
       title: text(host.report?.title) ?? text(p.name) ?? NAME,

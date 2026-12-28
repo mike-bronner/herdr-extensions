@@ -34,10 +34,10 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 - **Zero:** the badge is cleared.
 - **Close:** when the mod's copy closes, it clears the badge.
 - **Click on a banner:** Herdr comes to the front and the notifier runs `herdr-app do agent.focus '{"terminal":"<address>"}'`, which shows that agent. For a chat it runs `herdr-app do pane.focus '{"pane":"<pane>"}'` instead, because `agent.focus` cannot show a host with no pane.
-- **Herdr comes to the front:** Herdr gives a mod no reason for an activation, so the mod checks for a Dock click itself. A 200 ms timer, and each render, read `window()?.active`. When it turns true after a read that was false, the mod notes the time and `focused()`, and runs `/usr/bin/osascript` once with a JavaScript script, with a 1-second timeout. The script reports the time, the seconds since the last left mouse press, the pointer, the screens' frames, the Dock's `orientation`, `tilesize`, `largesize` and `magnification`, and whether a window of the Dock's process at level 20, the Dock's level, is on screen. It needs no macOS permission.
-  - It is a Dock click when the press came no more than 1 second before Herdr was seen active and not after, the Dock shows, and the pointer is within the Dock's size plus 24 points of the Dock's edge on the screen that holds it. The size is the tile size, 64 when unset, or the larger of it and the magnified size, 128 when unset, with magnification on. An orientation other than bottom, left or right, or none of the facts, is no Dock click.
+- **Herdr comes to the front:** Herdr gives a mod no reason for an activation, so the mod checks for a Dock click itself. A 200 ms timer, and each render, read `window()?.active`. When it turns true after a read that was false, the mod notes the time and `focused()`, and runs `/usr/bin/osascript` once with a JavaScript script, with a 1-second timeout. The script reports the time, the seconds since the last left mouse press, key press and modifier change, the pointer in global display points with the origin at the top left, the bounds of each on-screen window of the Dock's process at level 20, the Dock's level, and the Dock's `orientation`, `tilesize`, `static-only` and the number of `persistent-apps` and `persistent-others`. It needs no macOS permission.
+  - It is a Dock click when all of these hold. The press came no more than 1 second before Herdr was seen active and not after. No key press and no modifier change came at or after the press, which rules out Cmd-Tab. Exactly one Dock window shows, and the pointer is inside its bounds, the screen the Dock is on. The pointer is less than one tile size from the Dock's edge, and less than half the icon span from the middle of that edge. The icon span is the tile size times the persistent apps, the persistent others and the Trash, leaving out the apps under `static-only`. The Dock is at least that long and centered, so the span holds only places where its icons are. An unset tile size or item list, an orientation other than bottom, left or right, or any missing fact, is no Dock click.
   - The mod then shows the first waiting top-level agent or chat, with its `focusOf` command, only when the answer came within 1 second of the activation, the window is still active, and the focus has the same space, tab, pane and terminal as at the activation. A failed, late or unreadable answer moves nothing.
-  - The first one is the first pane in the shared `glass-sidebar.needs-you` record, the Glass sidebar's Needs you cards in the order it shows them, that still holds a waiting agent or chat. Without such a pane, it is the first by Herdr's space, then tab, then pane order.
+  - The first one is the waiting top-level agent or chat shown in the first pane of the shared `glass-sidebar.needs-you` record that holds one. The record lists the panes that need you on each Needs you card of the Glass sidebar, card by card, in the order it shows them. Without such a pane, it is the first by Herdr's space, then tab, then pane order.
   - A Dock click while Herdr is already active changes no window state, so the mod runs no check and moves nothing. Neither does the first read after the mod starts.
 - **Checks:** a 2-second timer reads the agents, and so does each render. The timer keeps the alerts going when Herdr does not draw the block. The badge is set only when its text changes.
 - **Posting:** it tries, in order, the copy whose icon fits the macOS appearance, the other copy, Homebrew's `terminal-notifier`, and last AppleScript's `display notification`. The first one that exits 0 posts the banner. A program that is missing or fails is skipped.
@@ -53,7 +53,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   - `waiting(agents, terminals)`: the top-level agents with `status === "blocked"`, in the order of `agents`.
   - `needsYou(agents, terminals)`: the number of agents `waiting` returns.
   - `SIDEBAR_ORDER`: `glass-sidebar.needs-you`.
-  - `firstWaiting(agents, terminals, shown, { panes, spaces })`: the first of `waiting` whose `pane` is first in `shown`. Without one, the first of `waiting` by the index of its tab's space in `spaces`, then of its tab in that space, then of its pane in `panes`. One with no known place comes after the placed ones, in list order. `null` when none waits.
+  - `firstWaiting(agents, terminals, shown, { panes, spaces })`: the first of `waiting` whose `pane`, or for a chat one of its `panes`, comes first in `shown`. Without one, the first of `waiting` by the index of its tab's space in `spaces`, then of its tab in that space, then of its pane in `panes`. One with no known place comes after the placed ones, in list order. `null` when none waits.
   - `badgeText(count)`: `String(count)` above zero, else `null`.
   - `compare(before, agents, terminals, herdrActive)`: takes the last statuses by address, or `null` for the first check, and returns the new statuses, the new banner keys by address and the alerts. The first check gives no alerts, and neither does any check with `herdrActive` true. Both still return the new statuses. A blocked alert needs `blocked` now and any other status, or none, before. A finished alert needs `working` before and `done` or `idle` now. Each alert carries `focus`, the `focusOf` command for its agent.
   - `readable(text)`: the text without its leading `[`, `(`, `{`, `"`, `<`, `-`, `\` and white space.
@@ -66,7 +66,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   - `HOSTED`: `agent-chat.hosted`.
   - `chatStatus(host)`: `working` or `blocked` as given. `idle` reads `done` while `turn` is a positive whole number unlike the `herdr.seen` label, else `idle`. Anything else is `null`.
   - `hostOf(terminals, hosted, pane)`: the terminal with `state === "live"` and the label `agent-chat.session` equal to `hosted[pane].session`, when the record has its own entry for the pane and that session is a string that is a lowercase UUID. Else `null`, also when reading the record throws.
-  - `chatAgents({ panes, terminals, hosted, spaces })`: one row per `agent-chat` pane whose host has a status and an address: `address` (the host's), `status`, `chat: true`, `pane`, `tab`, `space_name` and `tab_name` from `spaces`, `title` (the host's `report.title`, else the pane's name, else `Agent chat`), `pane_name` and `program: { name: "Agent chat" }`. A second pane on the same host adds no row. Missing lists and empty entries count as nothing.
+  - `chatAgents({ panes, terminals, hosted, spaces })`: one row per `agent-chat` pane whose host has a status and an address: `address` (the host's), `status`, `chat: true`, `pane`, `panes` (every pane that shows it), `tab`, `space_name` and `tab_name` from `spaces`, `title` (the host's `report.title`, else the pane's name, else `Agent chat`), `pane_name` and `program: { name: "Agent chat" }`. A second pane on the same host adds no row, only an entry in `panes`. Missing lists and empty entries count as nothing.
   - `withChats(agents, chats)`: `agents` in their own order, then each chat whose address `agents` does not hold.
 - `banner.js`: pure functions with no `herdr` import.
   - `notifierArgs(alert, click)`: the options for one banner. `-title`, `-subtitle` when not empty, `-message`, `-group herdr-agent-alerts-<address>`, `-activate dev.herdr.app`, and `-execute <click>` when there is a click command.
@@ -79,13 +79,14 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   - `WATCH` 200, `LEAD` 1000 and `LATE` 1000, in milliseconds.
   - `SCRIPT` and `dockArgs()`: the JavaScript for `osascript -l JavaScript -e`, which prints the facts as JSON.
   - `readFacts(text)`: the parsed object, else `null`.
-  - `onDock(facts)`: the Dock shows and the pointer is in its band, as described under Herdr comes to the front.
-  - `dockClick(facts, seenAt)`: the press lies from `LEAD` before `seenAt` up to `seenAt`, and `onDock`.
+  - `iconSpan(facts)`: the tile size times the item count, else `null`.
+  - `onDock(facts)`: one Dock window shows and the pointer is in its icon area, as described under Herdr comes to the front.
+  - `dockClick(facts, seenAt)`: the press lies from `LEAD` before `seenAt` up to `seenAt`, the last key press and modifier change are older than it, and `onDock`.
   - `sameFocus(a, b)`: both exist and their `space`, `tab`, `pane` and `terminal` match.
 - `main.js`: the `View`.
   - Reads `agents()`, `terminals()`, `panes()`, `spaces()`, `shared("agent-chat.hosted")`, `shared("glass-sidebar.needs-you")`, `window()` and `focused()` from `herdr`, and finds its own folder with `appHome()`.
   - Runs only when `window()?.platform === "macos"` and `checking()` is false, so `herdr-app check` sets no badge and starts no timer.
-  - Starts `cx.timer.every(2000)` for the badge and banners and `cx.timer.every(200)` for the activation in `init`, with the last statuses and the last window state at `null`.
+  - Starts `cx.timer.every(2000)` for the badge and banners and `cx.timer.every(200)` for the activation in `init`. Herdr re-renders a mod when its live data changes, but its guide does not count the window state among that data, so the timer stays. The last statuses and the last window state start at `null`.
   - Reads them once per check, and builds one list with `withChats(agents(), chatAgents(...))` for the badge and the banners. It passes `Boolean(window()?.active)` to `compare`.
   - Reads `focused()` only when the window turns active, and runs a Herdr command only after a Dock click, through `run`.
   - Runs the Dock check inside its own `cx.spawn`, so it never waits behind a banner.
@@ -131,7 +132,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/agent-alerts` reports no errors.
-- `node --test tests/*.test.mjs` passes: 93 tests.
+- `node --test tests/*.test.mjs` passes: 100 tests.
 - Each banner check below runs with another app in front, unless it says Herdr is active.
 - In any tab, a fake agent reports three states in a row, `working`, `blocked` and `working`. Switch to another app during the first 4 seconds:
 

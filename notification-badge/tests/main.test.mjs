@@ -22,7 +22,7 @@ const chatPane = (pane, tab) => ({ pane, mod: "agent-chat", terminal: null, tab,
 const chatHost = (status, more = {}) => ({ address: "t9", state: "live", status, labels: { "agent-chat.session": SESSION }, report: { title: "Fix the login" }, ...more });
 const terminalAgent = (status) => ({ address: "t1", pane: "q1", tab: "tab-b", space_name: "web", tab_name: "B", status, title: "Rename the job", program: { name: "Claude Code" } });
 
-let world, badges, execs, runs, tick, watch, spawned, clock, focusReads;
+let world, badges, execs, runs, tick, watch, spawned, clock, focusReads, view, renderCx;
 
 beforeEach(() => {
   world = {
@@ -64,8 +64,10 @@ beforeEach(() => {
     },
   };
   const timers = new Map();
-  new AgentAlerts().init({}, { timer: { every: (ms, callback) => timers.set(ms, callback) } });
+  view = new AgentAlerts();
+  view.init({}, { timer: { every: (ms, callback) => timers.set(ms, callback) } });
   const cx = { spawn: (job) => spawned.push(job()) };
+  renderCx = cx;
   const drain = async () => {
     while (spawned.length) await spawned.shift();
   };
@@ -126,7 +128,8 @@ test("when a chat moves to another pane while its banner is up, the banner goes 
   assert.deepEqual(badges, [null, "1"]);
 });
 
-const pressed = (ago, more = {}) => ({ at: clock, since: ago / 1000, x: 1200, y: 20, screens: [[0, 0, 2560, 1440]], orientation: null, tile: 69, large: null, magnify: null, shown: true, ...more });
+const pressed = (ago, more = {}) => ({ at: clock, since: ago / 1000, key: 90, flags: 90, x: 1280, y: 1400, docks: [[0, 0, 2560, 1440]], orientation: null, tile: 69, apps: 11, others: 1, staticOnly: null, ...more });
+const checks = () => execs.filter(([command]) => command === "/usr/bin/osascript").length;
 
 async function bothWaiting() {
   world.agents = [terminalAgent("working")];
@@ -170,8 +173,8 @@ test("Cmd-Tab, a click on Herdr's own window, a banner click and another app's p
   await bothWaiting();
   const ways = {
     "Cmd-Tab, no press for minutes": pressed(240000),
-    "a click on Herdr's window, the Dock hidden": pressed(120, { y: 30, shown: false }),
-    "a banner click, top right": pressed(120, { x: 2400, y: 1380 }),
+    "a click on Herdr's window low on the screen, the Dock hidden": pressed(120, { docks: [] }),
+    "a banner click, top right": pressed(120, { x: 2400, y: 40 }),
     "a popup's button in the middle of the screen": pressed(120, { x: 1280, y: 700 }),
   };
   for (const [way, facts] of Object.entries(ways)) {
@@ -181,6 +184,37 @@ test("Cmd-Tab, a click on Herdr's own window, a banner click and another app's p
     await watch();
     assert.deepEqual(runs, [], way);
   }
+  assert.equal(checks(), 4);
+});
+
+test("with the Dock shown and a fresh press, a click above or beside the Dock, on another screen, or a Cmd-Tab after the press moves nothing", async () => {
+  await bothWaiting();
+  const ways = {
+    "Herdr's window above the resting Dock": pressed(120, { y: 1340 }),
+    "Herdr's window beside a centered Dock": pressed(120, { x: 200, y: 1430 }),
+    "the bottom of a second screen": pressed(120, { docks: [[0, 0, 2560, 1440]], x: 3000, y: 1430 }),
+    "a Dock window on each of two screens": pressed(120, { docks: [[0, 0, 2560, 1440], [2560, 0, 1920, 1080]] }),
+    "Cmd-Tab after a Dock press": pressed(400, { key: 0.1, flags: 0.2 }),
+    "a modifier change after a Dock press": pressed(400, { flags: 0.2 }),
+  };
+  for (const [way, facts] of Object.entries(ways)) {
+    world.dock = facts;
+    await comeForward();
+    world.active = false;
+    await watch();
+    assert.deepEqual(runs, [], way);
+  }
+  assert.equal(checks(), 6);
+});
+
+test("the render that sees Herdr turn active starts the check and the jump, without a timer tick", async () => {
+  await bothWaiting();
+  world.dock = pressed(120);
+  world.active = true;
+  view.render(renderCx);
+  while (spawned.length) await spawned.shift();
+  assert.equal(checks(), 1);
+  assert.deepEqual(runs, [["pane.focus", { pane: "p1" }]]);
 });
 
 test("a Dock click with nothing waiting moves nothing", async () => {
@@ -189,7 +223,7 @@ test("a Dock click with nothing waiting moves nothing", async () => {
   await watch();
   world.dock = pressed(120);
   await comeForward();
-  assert.equal(execs.filter(([command]) => command === "/usr/bin/osascript").length, 1);
+  assert.equal(checks(), 1);
   assert.deepEqual(runs, []);
 });
 
@@ -222,6 +256,7 @@ test("no jump when Mike moved to another pane, left Herdr, or the check answered
     await watch();
     assert.deepEqual(runs, [], what);
   }
+  assert.equal(checks(), Object.keys(cases).length);
 });
 
 test("a Dock click while Herdr is already in front, or Herdr already active when the mod starts, runs no check and moves nothing", async () => {
