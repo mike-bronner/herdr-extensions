@@ -435,7 +435,7 @@ export async function sessionHeld({ own, machine, hostOf, io }) {
 export function backText(outcome) {
   const why = outcome.reason ? `: ${outcome.reason}` : "";
   if (outcome.failure === "held") return "A live Claude Code process holds this session, so Back started no Claude Code. End that Claude Code, then switch again.";
-  if (outcome.failure === "unread") return "Herdr could not tell whether a live Claude Code process holds this session, so Back started no Claude Code. Switch again once the session can be listed.";
+  if (outcome.failure === "unread") return `Herdr could not tell whether a live Claude Code process holds this session, so Back started no Claude Code. Once no other Claude Code runs it, resume it in the terminal with claude --resume ${outcome.id}.`;
   if (outcome.failure === "hosted") return "An agent-chat pane hosts this session, so Back started no Claude Code. The terminal is back in its place.";
   if (outcome.kept && outcome.failure === "closed") return `Claude Code runs in terminal ${outcome.address}, but the chat closed or changed while Back started it. The terminal stays open with the session.`;
   if (outcome.kept) return `The chat could not confirm within ${CLAUDE_WAIT_MS / 1000} s that Claude Code runs in terminal ${outcome.address}. Claude Code may run there, so that terminal stays open beside your terminal. Check it before you close it.`;

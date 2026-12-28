@@ -2719,10 +2719,12 @@ host pid, and the account folder its record was found in. First it calls
 install check found. When that lists the session as `held` or `alive`, or
 cannot be read, Back starts no Claude Code, gives a notice that says why,
 and puts the terminal back, or leaves the pane as it is when no pane shows
-the terminal. It confirms
+the terminal. When the list cannot be read, as when the host is not
+installed, the notice gives `claude --resume <session id>` to run in the
+terminal once no other Claude Code runs the session. It confirms
 Claude Code in that terminal as step 5 of "Terminal, from a chat" does,
-reading `sessions` through the host the install check found. Without a
-host, only Herdr can confirm it. When the Claude wait runs out, Back closes
+reading `sessions` through the host the install check found, or through
+Herdr. When the Claude wait runs out, Back closes
 nothing, ends the new terminal's zoom so it stays beside the chat, and
 gives a notice. Back never closes a terminal whose Claude Code it
 confirmed: when the chat closed or its takeover changed during the wait,

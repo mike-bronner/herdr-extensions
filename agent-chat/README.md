@@ -891,7 +891,9 @@ offers only the side the pane does not show now.
   opens beside it. Before **Back to terminal** starts Claude Code, it
   checks that no live process holds the session. When one does, or the
   check cannot be read, it starts nothing, says why, and puts your
-  terminal back. When your terminal has closed and the pane does not know
+  terminal back. When the check cannot be read, the notice gives the
+  `claude --resume` command with the session id, to run in the terminal
+  yourself once no other Claude Code runs the session. When your terminal has closed and the pane does not know
   the session, or another chat pane runs it now, no way back can work, so
   the pane offers no **Back to terminal** and asks you to close it. When the
   chat had already ended Claude Code in the terminal and knows its session,

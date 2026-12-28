@@ -848,7 +848,7 @@ export default class AgentChat extends View {
       const hostOf = async () => (await installerOf().ensure(over.entry.machine))?.host ?? null;
       const hosted = gone && still() && (await Promise.resolve().then(() => hostedElsewhere(shared(HOSTED_KEY), panes(), over.own.id, over.entry.chat)).catch(() => true));
       const held = !hosted && gone && still() ? await sessionHeld({ own: over.own, machine: over.entry.machine, hostOf, io }).catch(() => "unread") : null;
-      const outcome = hosted ? { failure: "hosted" } : held ? { failure: held } : gone && still() ? await claudeBack({ entry: over.entry, own: over.own, io, still, hostOf }).catch((error) => ({ failure: "error", reason: String(error?.message ?? error) })) : null;
+      const outcome = hosted ? { failure: "hosted" } : held ? { failure: held, id: over.own.id } : gone && still() ? await claudeBack({ entry: over.entry, own: over.own, io, still, hostOf }).catch((error) => ({ failure: "error", reason: String(error?.message ?? error) })) : null;
       over.backing = false;
       if (!still()) {
         if (outcome?.address && !outcome.ended) notify({ title: "Agent chat", body: backText(outcome), level: "error" });

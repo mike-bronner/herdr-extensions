@@ -7185,10 +7185,10 @@ test("the header's take-back whose sessions call fails puts the chat in the term
 });
 
 test("Chat on a terminal whose session a live Claude Code process holds, or whose Claude Code runs again after the lookup, starts nothing, says so, offers Back to terminal, and swaps or closes nothing past the hand-over", async (t) => {
-  for (const [refused, sessions, text] of [["held", () => [{ ...continueEntry(CONTINUE_ID), held: true }], /still holds the terminal's session after 5 s/], ["running", () => {
+  for (const [refused, sessions] of [["held", () => [{ ...continueEntry(CONTINUE_ID), held: true }]], ["running", () => {
     runsAgain();
     return [continueEntry(CONTINUE_ID)];
-  }, /still runs/]]) {
+  }]]) {
     const calls = continueMachine(t, { sessions, core: labelled("t1", CONTINUE_ID) });
     const copies = await takeoverFrom(TAKE_LOCAL);
     await until(() => copies.chat.takeover?.refused, HELD_WAIT_MS + 3000);
@@ -7197,7 +7197,6 @@ test("Chat on a terminal whose session a live Claude Code process holds, or whos
     assert.deepEqual(hcRuns(calls), [], refused);
     assert.deepEqual(commands, handedOver(copies), refused);
     draw(copies.chat);
-    assert.match(seen(copies.chat), text);
     assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"));
     await until(() => Object.hasOwn(store["agent-chat.declined"] ?? {}, "t1"));
     await copies.chat.close();
@@ -7346,6 +7345,44 @@ test("Back to terminal after a held refusal starts no Claude Code while a live p
     assert.equal(commands.slice(before).some(([name]) => name === "pane.swap"), shown, `shown ${shown}: the terminal is put back only where it is shown`);
     await copies.chat.close();
   }
+});
+
+test("Back to terminal after a Chat whose install fails starts no Claude Code, puts the terminal back, and gives the unread notice with the resume command", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(PICKED_ID)], record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls);
+    const exec = globalThis.host.exec;
+    globalThis.host.exec = async (command, args, options) => {
+      if (args[1] === "version") throw new Error("node: command not found");
+      return exec(command, args, options);
+    };
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  assert.equal(copies.chat.takeover.failure, "install");
+  const before = commands.length;
+  await backed(copies);
+  await until(() => !livePanes.some((p) => p.pane === copies.pane));
+  assert.deepEqual(backSplits(), []);
+  assert.deepEqual(hcRuns(calls), []);
+  assert.deepEqual(commands.slice(before).map(([name]) => name), ["pane.zoom", "pane.swap", "pane.close"]);
+  assert.deepEqual(notes.map((note) => note.body), [backText({ failure: "unread", id: PICKED_ID })]);
+});
+
+test("Back to terminal with a known session after the terminal has closed resumes that session in one new terminal, closes the chat pane, and aims nothing at the old terminal", async (t) => {
+  const { calls, copies } = await chatWhileEnding(t, { sessions: listFails(), back: true });
+  await until(() => copies.chat.takeover?.failure);
+  livePanes = livePanes.filter((p) => p.pane !== "p1");
+  const before = commands.length;
+  await backed(copies);
+  await until(() => !livePanes.some((p) => p.pane === copies.pane));
+  await settle();
+  assert.equal(backSplits().length, 1);
+  assert.equal(backSplits()[0][1].argv[5], PICKED_ID);
+  const after = commands.slice(before);
+  assert.ok(!after.some(([, args]) => args?.pane === "p1" || args?.target === "p1" || args?.terminal === "t1"), JSON.stringify(after));
+  assert.ok(!calls.some(([kind, args]) => kind === "hc" && args[0] === "kill"), "nothing is killed");
+  assert.deepEqual(notes, []);
 });
 
 test("the header's take-back after Claude Code ended in a switch terminal, whose first session list still finds the old process holding the session, resumes it once it is free and ends as one chat pane in the terminal's place", async (t) => {

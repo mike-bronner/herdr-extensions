@@ -1304,6 +1304,7 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
   assert.match(texts[16], /vps/);
   assert.match(texts[5], /blocked/);
   assert.notEqual(backText({ failure: "held" }), backText({ failure: "unread" }));
+  assert.ok(backText({ failure: "unread", id: ID }).includes(`claude --resume ${ID}`), "an unread check gives the command to resume the session by hand");
 });
 
 test("strandedText has its own note for a closed terminal and for a session another chat pane runs, and none otherwise", () => {
