@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { beforeEach, test } from "node:test";
 import { CACHE_KEY, cacheText } from "../../mods/project-finder/cache.js";
-import { skipNote } from "../../mods/project-finder/picker.js";
+import { HOME_SCRIPT, skipNote } from "../../mods/project-finder/picker.js";
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PROJECTS_KEY } from "../../mods/project-finder/share.js";
 
 const element = `const el = (kind) => {
@@ -178,4 +182,82 @@ test("the picker shows the kept rows at once, refreshes through the shared list,
   assert.deepEqual(paths(view), [[null, "/home/me/shop"], ["devbox", "/home/box/infra"]].sort());
   assert.equal(view.error, "");
   assert.ok(Number.isFinite(state.shared[PROJECTS_KEY].at));
+});
+
+const temps = [];
+test.after(() => temps.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+function machinesOnDisk() {
+  const [local, box] = [0, 1].map(() => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "project-finder-main-")));
+    temps.push(dir);
+    return dir;
+  });
+  mkdirSync(join(local, "shop", ".git"), { recursive: true });
+  mkdirSync(join(box, "infra", ".git"), { recursive: true });
+  host.home = () => local;
+  host.exec = (command, args, options = {}) => {
+    if (options.on === "devbox" && state.devboxDown) return Promise.reject(new Error("devbox gave no answer"));
+    if (command === "sh" && args[1] === HOME_SCRIPT) return Promise.resolve({ code: 0, stdout: options.on ? box : local, stderr: "" });
+    return new Promise((resolve, reject) => execFile(command, args, { maxBuffer: 1 << 24 }, (error, stdout, stderr) => {
+      if (error && typeof error.code !== "number") reject(error);
+      else resolve({ code: error?.code ?? 0, stdout, stderr });
+    }));
+  };
+  return { shop: join(local, "shop"), infra: join(box, "infra") };
+}
+const sharedPaths = (value) => value.projects.map((p) => p.path).sort();
+const savedPaths = () => JSON.parse(memory.get(CACHE_KEY)).machines.flatMap((m) => m.rows.map((r) => r.path)).sort();
+
+test("the picker shows, shares and saves the projects its search finds", async () => {
+  const { shop, infra } = machinesOnDisk();
+  const view = open();
+  await state.spawned[0];
+  assert.deepEqual(view.entries.map((e) => e.path).sort(), [infra, shop].sort());
+  assert.deepEqual(sharedPaths(state.shared[PROJECTS_KEY]), [infra, shop].sort());
+  assert.deepEqual(savedPaths(), [infra, shop].sort());
+});
+
+test("a quiet refresh shares and saves the projects its search finds", async () => {
+  const { shop, infra } = machinesOnDisk();
+  state.props = { overlay: "o7", refresh: true };
+  open();
+  await state.spawned[0];
+  assert.deepEqual(sharedPaths(state.shared[PROJECTS_KEY]), [infra, shop].sort());
+  assert.deepEqual(savedPaths(), [infra, shop].sort());
+  assert.deepEqual(state.closed, ["o7"]);
+});
+
+test("a quiet refresh with its own empty storage never shares a list without the projects the picker found on a machine that gives it no answer", async () => {
+  const { infra } = machinesOnDisk();
+  open();
+  await state.spawned[0];
+  memory.clear();
+  state.devboxDown = true;
+  state.props = { overlay: "o7", refresh: true };
+  const from = state.published.length;
+  open();
+  await state.spawned[1];
+  assert.ok(state.published.length > from);
+  state.published.slice(from).forEach((p) => assert.ok(p.value.projects.some((e) => e.path === infra)));
+  assert.deepEqual(state.notes, []);
+});
+
+test("a publish that throws leaves the picker searching and showing its rows, and notes the failure", async () => {
+  const { shop, infra } = machinesOnDisk();
+  host.setShared = () => { throw new Error("store is full"); };
+  const view = open();
+  await state.spawned[0];
+  assert.deepEqual(view.entries.map((e) => e.path).sort(), [infra, shop].sort());
+  assert.equal(view.error, "");
+  assert.ok(view.notes.some((note) => note.includes("store is full")));
+});
+
+test("a quiet refresh whose publish throws warns and still closes", async () => {
+  machinesOnDisk();
+  host.setShared = () => { throw new Error("store is full"); };
+  state.props = { overlay: "o7", refresh: true };
+  open();
+  await state.spawned[0];
+  assert.deepEqual(state.notes.map((n) => n.level), ["warning"]);
+  assert.deepEqual(state.closed, ["o7"]);
 });

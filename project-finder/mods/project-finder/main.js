@@ -3,7 +3,7 @@ import { v_flex, h_flex, InputState, Input, ScrollHandle, Scrollbar } from "gpui
 import { spaces, panes, machines, run, exec, home, appHome, theme, props, closeOverlay, readTextFile, notify, checking, shared, setShared } from "herdr";
 import { HELD_NOTE, KEY_CONTEXT, KIND_CELL, ROW_HEIGHT, TAB_ACTIONS, TAB_BINDINGS, applySelection, filtered, held, heldCount, listHeight, machineCell, nameMarks, openSpaces, rowCells, searchPlan, setAll, skipNote, toggle } from "./picker.js";
 import { CACHE_KEY, cachedView, readCache, refreshed } from "./cache.js";
-import { refreshProjects } from "./share.js";
+import { PROJECTS_KEY, knownRecords, refreshProjects } from "./share.js";
 
 const NAME = "project-finder";
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -89,7 +89,8 @@ export default class ProjectFinder extends View {
     cx.spawn(async () => {
       try {
         const setup = await readSetup();
-        await refreshProjects(setup, readCache(localStorage.getItem(CACHE_KEY), setup.machines) ?? [], io);
+        const { failure } = await refreshProjects(setup, readCache(localStorage.getItem(CACHE_KEY), setup.machines) ?? [], io);
+        if (failure) throw failure;
       } catch (error) {
         notify({ title: "Project Finder", body: `Refresh failed: ${error?.message ?? error}`, level: "warning" });
       } finally {
@@ -105,7 +106,7 @@ export default class ProjectFinder extends View {
     this.problems = plan.problems;
     this.agent = plan.agent;
     this.notes = plan.notes;
-    this.records = readCache(localStorage.getItem(CACHE_KEY), listed) ?? [];
+    this.records = knownRecords(readCache(localStorage.getItem(CACHE_KEY), listed) ?? [], shared(PROJECTS_KEY), listed);
     const cached = this.records.length > 0;
     if (cached) {
       this.refreshing = true;
@@ -113,7 +114,7 @@ export default class ProjectFinder extends View {
       cx.notify();
     }
     const failures = [];
-    const { found } = await refreshProjects(setup, this.records, io, (result, records) => {
+    const { found, failure, records } = await refreshProjects(setup, this.records, io, (result, records) => {
       this.records = records;
       if (result.failed !== undefined) failures.push(skipNote(result.machine, result.failed));
       this.notes = [...plan.notes, ...failures];
@@ -123,7 +124,8 @@ export default class ProjectFinder extends View {
       }
     });
     this.refreshing = false;
-    this.notes = found.notes;
+    this.records = records;
+    this.notes = failure ? [...found.notes, `Could not share the project list: ${failure?.message ?? failure}`] : found.notes;
     this.show(listed);
     if (!this.entries.length && found.searched.length) this.error = `No git repositories found under ${found.searched.join(", ")}`;
   }

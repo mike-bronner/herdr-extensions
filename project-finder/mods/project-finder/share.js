@@ -1,4 +1,4 @@
-import { cacheText, cachedView, mergeResult } from "./cache.js";
+import { cachedView, cacheText, fresher, mergeResult, readRecords, storedRecord } from "./cache.js";
 import { buildEntries, discoverAll, openSpaces, sameProject } from "./picker.js";
 
 export const PROJECTS_KEY = "project-finder.projects";
@@ -15,27 +15,33 @@ export function projectList(rows, open) {
 
 export const lastRefresh = (value) => (Number.isFinite(value?.at) ? value.at : null);
 
+export const sharedRecords = (value, machines) => readRecords(value?.records, machines) ?? [];
+
+export const knownRecords = (own, value, machines) => fresher(sharedRecords(value, machines), own);
+
 const later = (a, b) => (a === null ? b : b === null ? a : Math.max(a, b));
 
-let newest = 0;
-
 export async function refreshProjects(setup, records, io, onResult = () => {}) {
-  const mine = ++newest;
+  const started = io.now();
+  let failure = null;
   const publish = (when = null) => {
-    if (mine !== newest) return;
-    const { rows } = cachedView(records, setup.machines);
-    const at = later(lastRefresh(io.shared(PROJECTS_KEY)), when);
-    io.setShared(PROJECTS_KEY, { at, projects: projectList(rows, openSpaces(io.spaces(), io.panes(), rows)) });
+    try {
+      const value = io.shared(PROJECTS_KEY);
+      records = knownRecords(records, value, setup.machines);
+      const { rows } = cachedView(records, setup.machines);
+      const projects = projectList(rows, openSpaces(io.spaces(), io.panes(), rows));
+      io.setShared(PROJECTS_KEY, { at: later(lastRefresh(value), when), projects, records: records.map(storedRecord) });
+    } catch (error) {
+      failure = error;
+    }
   };
   publish();
   const found = await discoverAll(setup, io.exec, (result) => {
-    if (result.failed === undefined) {
-      records = mergeResult(records, result);
-      if (mine === newest) io.saveCache(cacheText(records));
-    }
+    if (result.failed === undefined) records = mergeResult(records, { ...result, found: started });
     publish();
+    if (result.failed === undefined) io.saveCache(cacheText(records));
     onResult(result, records);
   });
   publish(io.now());
-  return { found, records };
+  return { found, records, failure };
 }

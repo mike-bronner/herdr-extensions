@@ -16,10 +16,25 @@ const isRecord = (record) =>
   (record.machine === null || isText(record.machine)) &&
   isFolder(record.home) &&
   isFolder(record.root) &&
+  (record.found === undefined || Number.isFinite(record.found)) &&
   Array.isArray(record.rows) &&
   record.rows.every(isRow);
 
 const fact = ({ path, repo, kind, touched }) => ({ path, repo, kind, touched });
+const stamp = (found) => (Number.isFinite(found) ? { found } : {});
+const foundAt = (record) => record.found ?? 0;
+
+export const storedRecord = ({ machine, home, root, found, rows }) => ({ machine, home, root, ...stamp(found), rows: rows.map(fact) });
+
+export function readRecords(list, machines) {
+  if (!Array.isArray(list) || !list.every(isRecord)) return null;
+  const names = list.map((record) => record.machine);
+  if (new Set(names).size !== names.length) return null;
+  const listed = new Set(machines.map((m) => m.name).filter(Boolean));
+  return list
+    .filter((record) => record.machine === null || listed.has(record.machine))
+    .map(({ machine, home, root, found, rows }) => ({ machine, home, root, ...stamp(found), rows: rows.map((row) => ({ ...fact(row), machine })) }));
+}
 
 export function readCache(text, machines) {
   if (typeof text !== "string") return null;
@@ -29,25 +44,22 @@ export function readCache(text, machines) {
   } catch {
     return null;
   }
-  if (parsed?.version !== CACHE_VERSION || !Array.isArray(parsed.machines) || !parsed.machines.every(isRecord)) return null;
-  const names = parsed.machines.map((record) => record.machine);
-  if (new Set(names).size !== names.length) return null;
-  const listed = new Set(machines.map((m) => m.name).filter(Boolean));
-  const kept = parsed.machines
-    .filter((record) => record.machine === null || listed.has(record.machine))
-    .map(({ machine, home, root, rows }) => ({ machine, home, root, rows: rows.map((row) => ({ ...fact(row), machine })) }));
-  return kept.length ? kept : null;
+  if (parsed?.version !== CACHE_VERSION) return null;
+  const kept = readRecords(parsed.machines, machines);
+  return kept?.length ? kept : null;
 }
 
-export const cacheText = (records) =>
-  JSON.stringify({ version: CACHE_VERSION, machines: records.map(({ machine, home, root, rows }) => ({ machine, home, root, rows: rows.map(fact) })) });
+export const cacheText = (records) => JSON.stringify({ version: CACHE_VERSION, machines: records.map(storedRecord) });
 
 export function mergeResult(records, result) {
   if (result.failed !== undefined) return records;
-  const fresh = { machine: result.machine, home: result.home, root: result.root, rows: result.rows };
+  const fresh = { machine: result.machine, home: result.home, root: result.root, ...stamp(result.found), rows: result.rows };
   const at = records.findIndex((record) => record.machine === result.machine);
+  if (at >= 0 && foundAt(records[at]) > foundAt(fresh)) return records;
   return at < 0 ? [...records, fresh] : records.map((record, i) => (i === at ? fresh : record));
 }
+
+export const fresher = (records, others) => others.reduce(mergeResult, records);
 
 export function cachedView(records, machines) {
   const order = [null, ...machines.map((m) => m.name)];

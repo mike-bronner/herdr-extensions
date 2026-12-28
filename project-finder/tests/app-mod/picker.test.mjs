@@ -100,6 +100,30 @@ test("enter keeps a checked project's chat-only space and opens no second space 
   assert.deepEqual(calls, []);
 });
 
+test("unchecking a project's chat-only space that Herdr names ~ closes that space", () => {
+  const { calls, run } = recorder();
+  const spaces = [space("s-alpha", "/x/alpha", { name: "~" }), space("s-beta", "/x/beta", { name: "~", active: true })];
+  const panes = [chatPane("s-alpha"), chatPane("s-beta")];
+  const rows = [{ path: "/x/alpha", kind: "repo", repo: null, touched: 1 }, { path: "/x/beta", kind: "repo", repo: null, touched: 1 }];
+  const entries = buildEntries(rows, openSpaces(spaces, panes, rows), 10);
+  entries.find((e) => e.path === "/x/alpha").selected = false;
+  applySelection({ entries, spaces, panes, home: HOME, agent: null }, run);
+  assert.deepEqual(calls.filter(([command]) => command === "space.close").map(([, args]) => args.id), ["s-alpha"]);
+});
+
+test("a home space named ~ stays held back with a terminal, with no terminal at the home folder, with no folder, or on a machine whose home is unknown", () => {
+  const spaces = [
+    space("t", "/x/alpha", { name: "~" }),
+    space("h", HOME, { name: "~" }),
+    { ...space("n", "/x/alpha", { name: "~" }), folder: null },
+    space("r", "/srv/alpha", { name: "~", machine: "vps" }),
+    space("c", "/x/alpha", { name: "~" }),
+  ];
+  const panes = [pane("t", "/x/alpha"), chatPane("h"), chatPane("c")];
+  assert.deepEqual([...homeSpaceIds(spaces, panes, HOME)], ["t", "h", "n", "r"]);
+  assert.deepEqual([...homeSpaceIds(spaces, panes, HOME, { vps: "/home/vps" })], ["t", "h", "n"]);
+});
+
 test("a folder that merely shares a prefix does not match", () => {
   assert.deepEqual(openSpaces([space("s1", "/x/repo-old")], [], ["/x/repo"]), []);
 });

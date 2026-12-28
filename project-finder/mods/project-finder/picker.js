@@ -86,7 +86,8 @@ export function homeSpaceIds(spaces, panes, home, homes = {}) {
   for (const space of spaces) {
     const tabs = new Set((space.tabs ?? []).map((tab) => tab.id));
     const own = machineOf(space) ? homes[space.machine] : home;
-    if (isHomeSpace(space) || (own && panes.some((pane) => tabs.has(pane.tab) && pane.cwd === own))) ids.add(space.id);
+    const named = isHomeSpace(space) && (terminalFolder(space, panes) || !space.folder || !own || space.folder === own);
+    if (named || (own && panes.some((pane) => tabs.has(pane.tab) && pane.cwd === own))) ids.add(space.id);
   }
   return ids;
 }
@@ -284,7 +285,8 @@ export function pickFocus(created, closed, focused, surviving, home) {
 
 export function applySelection({ entries, spaces, panes, home, homes = {}, agent }, run) {
   const open = openSpaces(spaces, panes, entries);
-  const steps = plan(entries, open, homeSpaceIds(spaces, panes, home, homes));
+  const homeIds = homeSpaceIds(spaces, panes, home, homes);
+  const steps = plan(entries, open, homeIds);
   const byKey = new Map(entries.map((e) => [projectKey(e), e]));
   const closed = [];
   const refused = [];
@@ -308,7 +310,7 @@ export function applySelection({ entries, spaces, panes, home, homes = {}, agent
   }
   const selected = new Set(entries.filter((e) => e.selected).map(projectKey));
   const surviving = open.filter((o) => selected.has(projectKey(o)) && !closed.includes(o.id)).map((o) => o.id);
-  const target = pickFocus(steps.create, closed, spaces.find((s) => s.active)?.id, surviving, spaces.find(isHomeSpace)?.id);
+  const target = pickFocus(steps.create, closed, spaces.find((s) => s.active)?.id, surviving, spaces.find((s) => isHomeSpace(s) && homeIds.has(s.id))?.id);
   if (target && !steps.create.length) {
     try {
       run("space.select", { id: target });

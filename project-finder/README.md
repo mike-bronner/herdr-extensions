@@ -288,7 +288,9 @@ openOverlay({ mod: "project-finder", kind: "window", frame: "none", width: 1, he
   key: "project-finder.refresh", props: { refresh: true } });
 ```
 
-- **Value:** `{ at, projects }`. Read any other shape as no list.
+- **Value:** `{ at, projects, records }`. Read any shape without `projects`
+  as no list. `records` is Project Finder's own per-machine data, which its
+  views use to start from what another view found. Other mods ignore it.
 - **`at`:** when the last refresh finished, in milliseconds since the epoch.
   `null` when no refresh has finished yet.
 - **`projects`:** a list in the picker's order: projects with an open space
@@ -302,17 +304,22 @@ openOverlay({ mod: "project-finder", kind: "window", frame: "none", width: 1, he
     `null`. With two open spaces, it is the first one `spaces()` lists.
 - **Refresh:** open the overlay above. It shows nothing, searches every
   machine as the picker does, and closes itself.
-  - It publishes the saved list at once, with current spaces, and again as
-    each machine answers.
+  - It publishes at once, and again as each machine answers. It starts from
+    the shared list as well as its own saved list, and per machine the
+    result of the most recently started search wins.
   - `at` changes only when a refresh has heard from every machine, and never
     moves back, even when two refreshes overlap.
-  - When a newer refresh starts, an older one still running stops publishing
-    and saving, so it never replaces the newer list.
-  - A machine that cannot be searched keeps its saved projects.
+  - A machine's result from an older refresh is kept unless a newer refresh
+    already has a result for that machine. A newer refresh that never ends,
+    or gets no answer from that machine, leaves the older result in place.
+  - A machine that cannot be searched keeps its known projects.
   - Opening it again with the same `key` replaces the open overlay, so only
     one is open at a time.
-  - If the refresh itself fails, it shows a warning and closes.
-- The picker updates the value the same way each time it opens.
+  - If the refresh itself fails, or the list cannot be shared, it shows a
+    warning and closes. A refresh in which every machine fails shows nothing.
+- The picker updates the value the same way each time it opens. When the
+  list cannot be shared, the picker still searches and shows its rows, with
+  a note.
 - `space` is current when the value is published. Check that `spaces()` still
   lists it before you use it.
 - Every mod re-renders when the value changes.

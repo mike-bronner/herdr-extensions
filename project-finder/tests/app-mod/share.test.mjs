@@ -103,7 +103,8 @@ test("a refresh publishes the cached list at once, then each machine's result, a
   assert.ok(w.published.every((p) => p.key === PROJECTS_KEY));
   const values = w.published.map((p) => p.value);
   assert.equal(values.length, 5);
-  assert.deepEqual(values[0], { at: 111, projects: [{ path: join(w.local, "gone"), machine: null, kind: "project", space: null }] });
+  assert.equal(values[0].at, 111);
+  assert.deepEqual(values[0].projects, [{ path: join(w.local, "gone"), machine: null, kind: "project", space: null }]);
   assert.deepEqual(values.slice(0, 4).map((v) => v.at), [111, 111, 111, 111]);
   assert.equal(values[4].at, NOW * 1000);
   assert.deepEqual(values[4].projects.map((p) => [p.machine, p.path]).sort(), [
@@ -150,27 +151,85 @@ test("two refreshes that overlap never publish an older time after a newer one",
   assert.equal(stamps.at(-1), NOW * 1000 + 5000);
 });
 
-test("an older refresh that ends after a newer one replaces neither the shared list nor the kept list, and still reports its own results", async () => {
-  const w = world({ before: { at: 111, projects: [] } });
+const gated = (io, machine) => {
   let release;
   const gate = new Promise((resolve) => (release = resolve));
-  const slow = { ...w.io, exec: async (command, args, options = {}) => (options.on === "devbox" ? gate.then(() => w.io.exec(command, args, options)) : w.io.exec(command, args, options)) };
-  const stale = { machine: "broken", home: "/home/b", root: "/home/b", rows: [repo("/home/b/old", NOW, "broken")] };
-  const reported = [];
-  const first = refreshProjects(w.setup, [stale], slow, (result) => reported.push(result.machine));
-  const holdsStale = (value) => value.projects.some((p) => p.path === "/home/b/old");
-  assert.ok(holdsStale(w.published.at(-1).value));
+  return { release, io: { ...io, exec: async (command, args, options = {}) => (options.on === machine ? gate.then(() => io.exec(command, args, options)) : io.exec(command, args, options)) } };
+};
+const sharedPaths = (w) => w.published.at(-1).value.projects.map((p) => p.path);
+const savedPaths = (text) => readCache(text, [{ name: "devbox" }]).flatMap((r) => r.rows.map((row) => row.path));
+
+test("a shared time later than this refresh's clock never moves back", async () => {
+  const w = world({ before: { at: NOW * 1000 + 99_999, projects: [] } });
   await refreshProjects(w.setup, [], w.io);
-  const settled = { published: w.published.length, saved: w.saved.length };
-  assert.ok(!holdsStale(w.published.at(-1).value));
-  release();
+  assert.deepEqual([...new Set(w.published.map((p) => p.value.at))], [NOW * 1000 + 99_999]);
+});
+
+test("an older refresh's good result for a machine is shared and saved beside a newer refresh that never settles", async () => {
+  const w = world({ before: undefined });
+  const older = gated(w.io, "devbox");
+  const first = refreshProjects(w.setup, [], older.io);
+  const stuck = { ...w.io, now: () => NOW * 1000 + 5000, exec: () => new Promise(() => {}) };
+  refreshProjects(w.setup, [], stuck);
+  older.release();
+  await first;
+  const infra = join(w.box, "infra");
+  assert.ok(sharedPaths(w).includes(infra));
+  assert.ok(savedPaths(w.saved.at(-1)).includes(infra));
+});
+
+test("an older refresh's good result for a machine is shared and saved beside a newer refresh that gets no answer from it", async () => {
+  const w = world({ before: undefined });
+  const older = gated(w.io, "devbox");
+  const first = refreshProjects(w.setup, [], older.io);
+  const deaf = { ...w.io, now: () => NOW * 1000 + 5000, exec: async (command, args, options = {}) => {
+    if (options.on === "devbox") throw new Error("devbox gave no answer");
+    return w.io.exec(command, args, options);
+  } };
+  await refreshProjects(w.setup, [], deaf);
+  const infra = join(w.box, "infra");
+  assert.ok(!sharedPaths(w).includes(infra));
+  older.release();
+  await first;
+  assert.ok(sharedPaths(w).includes(infra));
+  assert.ok(savedPaths(w.saved.at(-1)).includes(infra));
+});
+
+test("a newer refresh's good result for a machine is not replaced by an older refresh that ends later", async () => {
+  const w = world({ before: undefined });
+  const older = gated(w.io, "devbox");
+  const first = refreshProjects(w.setup, [], older.io);
+  await refreshProjects(w.setup, [], { ...w.io, now: () => NOW * 1000 + 5000 });
+  const late = join(w.box, "late");
+  makeRepo(late);
+  older.release();
   const { records } = await first;
-  assert.deepEqual(reported.slice().sort(), [null, "broken", "devbox"].sort());
-  assert.ok(records.some((r) => r.machine === "broken"));
-  assert.equal(w.published.length, settled.published);
-  assert.equal(w.saved.length, settled.saved);
-  assert.ok(!holdsStale(w.published.at(-1).value));
-  assert.ok(!w.saved.at(-1).includes("/home/b/old"));
+  assert.ok(!sharedPaths(w).includes(late));
+  assert.ok(!savedPaths(w.saved.at(-1)).includes(late));
+  assert.ok(records.find((r) => r.machine === "devbox").rows.every((row) => row.path !== late));
+});
+
+test("a machine known only from the shared list keeps its projects when this refresh gets no answer from it", async () => {
+  const w = world({ before: undefined });
+  await refreshProjects(w.setup, [], w.io);
+  const other = { ...w.io, now: () => NOW * 1000 + 5000, exec: async (command, args, options = {}) => {
+    if (options.on === "devbox") throw new Error("devbox gave no answer");
+    return w.io.exec(command, args, options);
+  } };
+  const from = w.published.length;
+  await refreshProjects(w.setup, [], other);
+  const infra = join(w.box, "infra");
+  w.published.slice(from).forEach((p) => assert.ok(p.value.projects.some((e) => e.path === infra)));
+});
+
+test("a publish that throws does not stop the refresh, and the refresh reports the failure", async () => {
+  const w = world({ before: undefined });
+  const failing = { ...w.io, setShared: () => { throw new Error("store is full"); } };
+  const { found, records, failure } = await refreshProjects(w.setup, [], failing);
+  assert.match(String(failure?.message), /store is full/);
+  assert.deepEqual(records.map((r) => r.machine).sort(), [null, "devbox"].sort());
+  assert.ok(found.rows.length > 0);
+  assert.ok(w.saved.length > 0);
 });
 
 test("a refreshed list names the open space of a project whose space has only a chat pane", async () => {
