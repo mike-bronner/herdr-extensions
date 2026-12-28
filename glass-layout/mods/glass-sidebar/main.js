@@ -366,7 +366,7 @@ export default class GlassSidebar extends View {
 
   ask(cx) {
     const found = this.search.shown(), local = Object.values(this.pulls.shown()), asked = askable([...local, ...found.mine, ...found.review]);
-    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now())) return;
+    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now(), local)) return;
     const groups = batches(askable([...local, ...found.mine.slice(0, CAP), ...found.review.slice(0, CAP)]), asked);
     cx.spawn(async () => {
       await this.details.look(groups);
