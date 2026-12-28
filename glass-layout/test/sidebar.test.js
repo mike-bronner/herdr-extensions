@@ -10804,13 +10804,105 @@ test("each thing left for Mike keeps an idle card in Idle on its own: a draft, c
   assert.equal(placeOne(waitingOn(), { me: null }), "idle", "Mike's login unknown");
 });
 
-test("a card holding several pull requests sits under Waiting on others only when every one of them qualifies", () => {
+const othersPull = (extra = {}, n = 1, branch = "a") => pullAt(n, branch, { author: "rick", reviewers: [], wholeReviews: true, namedRequests: true, ...extra });
+
+test("an idle card for someone else's pull request that asks no review of Mike and is not assigned to him sits under Waiting on others, whatever its conflicts, checks, threads, draft state, approval or reviews", () => {
+  const whatever = {
+    "no reviewer asked": {}, "a reviewer asked": { reviewers: [{ name: "ada", state: "waiting" }] }, conflicts: { conflicts: true }, "conflicts unknown": { conflicts: null },
+    "failing checks": { checks: "failing" }, "checks unknown": { checks: null }, "an unresolved thread": { threads: 3 }, "threads unknown": { threads: null }, draft: { draft: true },
+    approved: { review: "approved", reviewers: [{ name: "ada", state: "approved" }] }, "Mike requested changes": { review: "changes", reviewers: [{ name: "mike", state: "changes" }] },
+    "Mike approved": { reviewers: [{ name: "Mike", state: "approved" }] }, "Mike commented": { reviewers: [{ name: "mike", state: "commented" }] },
+    "another reviewer requested changes": { reviewers: [{ name: "bob", state: "changes" }] }, "assigned to another": { assignees: ["rick"] },
+    "a team asked while the review search is whole": { reviewers: [{ name: "core", state: "waiting", team: true }] },
+  };
+  for (const [why, extra] of Object.entries(whatever)) assert.equal(placeOne(othersPull(extra), { total: { review: 0 } }), "waiting", why);
+  const finished = othersPull({ reviewers: [{ name: "core", state: "waiting", team: true }] }, 1), other = othersPull({ author: "ann" }, 9, "z");
+  assert.equal(placeOne(finished, { review: [other], total: { review: 1 }, done: { review: false } }), "waiting", "a team asked, with every review request loaded");
+});
+
+test("a pull request shaped like decisioncloud 22603, by Rick, with Mike's changes requested and no longer asked, other reviewers asked, nobody assigned and conflicts, sits under Waiting on others", () => {
+  const pr = othersPull({
+    conflicts: true, checks: "failing", review: "changes", threads: 2,
+    reviewers: [{ name: "mike", state: "changes" }, { name: "shannon", state: "waiting" }, { name: "ada", state: "waiting" }],
+  });
+  assert.equal(placeOne(pr, { total: { review: 0 }, done: { review: true } }), "waiting");
+  assert.equal(placeOne(pr), "waiting");
+});
+
+test("someone else's pull request that asks Mike for a review, directly or through a team, or is assigned to him, stays in Idle", () => {
+  const direct = othersPull({ reviewers: [{ name: "Mike", state: "waiting" }] });
+  assert.equal(placeOne(direct), "idle", "asked directly, before the review search finds it");
+  const searched = othersPull();
+  assert.equal(placeOne(searched, { review: [searched], total: { review: 1 } }), "idle", "found by the review search");
+  const team = othersPull({ reviewers: [{ name: "core", state: "waiting", team: true }] });
+  assert.equal(placeOne(team, { review: [team], total: { review: 1 } }), "idle", "asked through a team");
+  assert.equal(placeOne(othersPull({ assignees: ["Mike"] })), "idle", "assigned to Mike");
+  assert.equal(placeOne(othersPull({ assignees: ["rick", "mike"] })), "idle", "assigned to Mike and the author");
+});
+
+test("someone else's pull request stays in Idle while a fact that decides whether Mike must act is unknown, and facts that do not decide it hold nothing", () => {
+  const team = { reviewers: [{ name: "core", state: "waiting", team: true }] }, other = othersPull({ author: "ann" }, 9, "z");
+  const unknown = {
+    "Mike's login": [{}, { me: null }], author: [{ author: null }, {}], assignees: [{ assignees: null }, {}], "assignees not saved": [{ assignees: undefined }, {}],
+    "reviewers or requests cut short": [{ wholeReviews: false }, {}], "a review request whose reviewer is unreadable": [{ namedRequests: false }, {}], "requests saved without the named flag": [{ namedRequests: undefined }, {}], "reviews saved without the whole flag": [{ wholeReviews: undefined }, {}], "reviewers not read": [{ reviewers: null }, {}],
+    "a team with more review requests than loaded": [team, { review: [other], total: { review: 2 }, done: { review: false } }],
+    "a team with the search finished short of its count": [team, { review: [other], total: { review: 2 }, done: { review: true } }],
+    "a team with no count of review requests": [team, {}],
+  };
+  for (const [why, [extra, away]] of Object.entries(unknown)) assert.equal(placeOne(othersPull(extra), away), "idle", why);
+  assert.equal(placeOne(othersPull({ conflicts: null, checks: null, threads: undefined, draft: null })), "waiting", "unknown facts that do not decide it");
+  assert.equal(placeOne(othersPull({ reviewers: [{ name: "ada", state: "waiting" }] }), { review: [other], total: { review: 5 } }), "waiting", "a person asked while the review search is not whole");
+});
+
+test("a card holding several pull requests sits under Waiting on others only when each of them qualifies under the rule for its own author", () => {
   const panes = idleOn("a", "b"), a = waitingOn();
   const place = (b, away = {}) => placedIn(oneSpace(panes, { a, b }, away).feed);
   assert.equal(place(waitingOn({}, 2, "b")), "waiting");
-  for (const extra of [{ draft: true }, { checks: "failing" }, { threads: 2 }, { author: "sam" }, { reviewers: [] }]) assert.equal(place(waitingOn(extra, 2, "b")), "idle", JSON.stringify(extra));
-  const asking = waitingOn({ author: "sam" }, 2, "b");
+  assert.equal(place(othersPull({ conflicts: true, checks: "failing" }, 2, "b")), "waiting");
+  for (const extra of [{ draft: true }, { checks: "failing" }, { threads: 2 }, { reviewers: [] }]) assert.equal(place(waitingOn(extra, 2, "b")), "idle", JSON.stringify(extra));
+  for (const extra of [{ assignees: ["mike"] }, { reviewers: [{ name: "mike", state: "waiting" }] }, { assignees: null }]) assert.equal(place(othersPull(extra, 2, "b")), "idle", JSON.stringify(extra));
+  const asking = othersPull({}, 2, "b");
   assert.equal(place(asking, { review: [asking] }), "idle");
+  const panesOfOthers = idleOn("a", "b"), both = (a2, b2) => placedIn(oneSpace(panesOfOthers, { a: a2, b: b2 }).feed);
+  assert.equal(both(othersPull({ draft: true }), othersPull({ author: "ann" }, 2, "b")), "waiting");
+  assert.equal(both(othersPull(), othersPull({ assignees: ["mike"] }, 2, "b")), "idle");
+  assert.equal(both(othersPull(), waitingOn({ conflicts: true }, 2, "b")), "idle");
+});
+
+test("a pull request whose author is Mike's login in another letter case sorts as his own, also when the author search does not list it", () => {
+  assert.equal(placeOne(waitingOn({ author: "Mike" })), "waiting");
+  assert.equal(placeOne(waitingOn({ author: "Mike", conflicts: true })), "idle");
+  assert.equal(placeOne(waitingOn({ author: "Mike", reviewers: [] })), "idle");
+});
+
+test("a review request whose reviewer GitHub does not name keeps someone else's card in Idle from the search and from the details read through its save, and leaves Mike's own sorting as before", () => {
+  const hidden = { reviewRequests: [{ __typename: "User", login: "ada" }, null] }, named = { reviewRequests: [{ __typename: "User", login: "ada" }] };
+  const searchedAs = (extra) => ({ ...viaSearch(node(7, { author: { login: "rick" }, ...extra })), threads: 0 });
+  assert.equal(placeOne(searchedAs(named)), "waiting");
+  assert.equal(placeOne(searchedAs(hidden)), "idle");
+  const savedAs = (extra) => searchOf(JSON.parse(JSON.stringify({ me: "mike", mine: [], review: [searchedAs(extra)], total: { mine: 0, review: 1 }, done: { mine: true, review: true } }))).review[0];
+  assert.equal(savedAs(named).namedRequests, true);
+  assert.equal(savedAs(hidden).namedRequests, false);
+  const detailed = (who, extra) => {
+    const n = node(7, { author: { login: who }, ...extra }), facts = viaDetails(n);
+    const saved = detailOf(JSON.parse(JSON.stringify({ [urlOf(7)]: { threads: 0, behind: 0, addressed: [], facts } })), urlOf(7)).facts;
+    const branch = (who === "mike" ? waitingOn : othersPull)({ wholeReviews: false, namedRequests: false, checks: "passing", threads: 0, oid: facts.oid, updated: facts.updated, url: urlOf(7) }, 7, "a");
+    return placeOne(withFacts(branch, saved));
+  };
+  assert.equal(detailed("rick", named), "waiting");
+  assert.equal(detailed("rick", hidden), "idle");
+  assert.equal(detailed("mike", named), "waiting");
+  assert.equal(detailed("mike", hidden), "waiting");
+  assert.equal(placeOne(waitingOn({ namedRequests: false })), "waiting");
+});
+
+test("Mike's own pull requests, a review asked of him aside, sort as before whatever the review search holds", () => {
+  const busy = { review: [othersPull({ author: "ann" }, 9, "z")], total: { review: 5 } };
+  assert.equal(placeOne(waitingOn(), busy), "waiting");
+  assert.equal(placeOne(waitingOn({ reviewers: [{ name: "core", state: "waiting", team: true }] }), busy), "waiting");
+  assert.equal(placeOne(waitingOn({ conflicts: true }), busy), "idle");
+  assert.equal(placeOne(waitingOn({ reviewers: [] }), busy), "idle");
+  assert.equal(placeOne(waitingOn({ assignees: null }), busy), "waiting");
 });
 
 test("a review asked of Mike, a card in Needs you, Done or Working, a Handed off card and an On GitHub only card stay where they are", () => {
@@ -10821,6 +10913,16 @@ test("a review asked of Mike, a card in Needs you, Done or Working, a Handed off
   assert.equal(placeOne(waitingOn({ assignees: ["sam"] })), "handoff");
   const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [pr], review: [], total: {} } }), shown = arrange(github, "all");
   assert.deepEqual([shown.sections, shown.away.map((c) => c.pr.number)], [[], [1]]);
+});
+
+test("someone else's pull request that would wait on others stays in Needs you, Done or Working with its agent, and On GitHub only keeps it", () => {
+  const pr = othersPull();
+  for (const status of ["blocked", "done", "working"]) assert.equal(placeOne(pr, {}, idleOn("a").map((p) => ({ ...p, status }))), status, status);
+  const asked = othersPull({ reviewers: [{ name: "mike", state: "waiting" }] });
+  const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [], review: [asked], total: { review: 1 } } });
+  const shown = arrange({ ...github, feed: github.feed.map((card) => ({ ...card, waiting: true })) }, "all");
+  assert.deepEqual([shown.sections, shown.away.map((c) => c.pr.number)], [[], [1]]);
+  assert.equal(placeOne(othersPull({ assignees: ["sam"] })), "waiting", "someone else's pull request is never handed off");
 });
 
 const waitingFixture = () => {
@@ -10951,6 +11053,8 @@ test("a qualifying pull request in a worktree with no pane sits under Waiting on
   };
   assert.equal(placeTree(waitingOn({}, 4, "d")), "waiting");
   assert.equal(placeTree(waitingOn({ checks: "failing" }, 4, "d")), "idle");
+  assert.equal(placeTree(othersPull({ checks: "failing", conflicts: true }, 4, "d")), "waiting");
+  assert.equal(placeTree(othersPull({ assignees: ["mike"] }, 4, "d")), "idle");
 });
 
 test("with Waiting on others folded, every agent stays in the published order, its agents after those of the sections still open, also after a restart", async () => {
@@ -11034,11 +11138,12 @@ test("reviews and review requests count as read whole only when GitHub holds no 
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
-  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, reviewers: null } } }, urlOf(7)).facts, { ...facts, reviewers: null, wholeReviews: false });
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, reviewers: null } } }, urlOf(7)).facts, { ...facts, reviewers: null, wholeReviews: false, namedRequests: false });
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, namedRequests: "yes" } } }, urlOf(7)).facts, { ...facts, namedRequests: false });
   assert.equal(readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread() } } }), [{ url: urlOf(7) }])[urlOf(7)].facts, null);
 });
 
@@ -11302,7 +11407,7 @@ test("with a check listed for a repository, Mike's pull request there whose only
   assert.equal(placeIgnoring(onlyListed({ otherChecks: "running" }), SHOP_LIST), "waiting");
   assert.equal(placeIgnoring(onlyListed({ otherChecks: "none" }), SHOP_LIST), "waiting");
   assert.equal(placeIgnoring(onlyListed(), { "Acme/Shop": ["run-checks"] }), "waiting");
-  for (const extra of [{ draft: true }, { conflicts: true }, { threads: 1 }, { review: "approved" }, { reviewers: [] }, { author: "sam" }, { wholeReviews: false }]) {
+  for (const extra of [{ draft: true }, { conflicts: true }, { threads: 1 }, { review: "approved" }, { reviewers: [] }, { wholeReviews: false }]) {
     assert.equal(placeIgnoring(onlyListed(extra), SHOP_LIST), "idle", JSON.stringify(extra));
   }
   assert.equal(placeIgnoring(onlyListed(), {}), "idle");
@@ -11340,7 +11445,7 @@ test("both routes that read checks give the same section, and an unknown, errore
 });
 
 test("a saved pull request and saved details keep the failing checks' names and what the other checks say, and a saved value of the wrong shape reads as unknown", () => {
-  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   const one = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["run-checks"], otherChecks: "running" })] }).mine[0];
   assert.deepEqual([one.failedChecks, one.otherChecks], [["run-checks"], "running"]);
