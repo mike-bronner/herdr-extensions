@@ -922,10 +922,10 @@ test("switchToChat takes the session from the terminal's agent-chat.terminal lab
   assert.deepEqual(lists(remote.calls), [["node", [HOST, "sessions", "--cwd", "/home/me/site"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
 });
 
-test("closeTerminal closes the terminal's pane through Herdr first, kills it only on the session's machine when Herdr refuses, and else ends nothing", async () => {
-  const io = (refused, kill = OK) => {
+test("closeTerminal closes only the pane that a fresh pane list shows holding the terminal, kills it only on the session's machine when Herdr refuses or no pane holds it, and else ends nothing", async () => {
+  const io = (refused, kill = OK, shown = [{ pane: "p9", terminal: "t9" }, { pane: "p1", terminal: "t1" }, { pane: "vps/p3", terminal: "vps/t7" }]) => {
     const calls = [];
-    return { calls, run: (name, args) => {
+    return { calls, panes: () => (typeof shown === "function" ? shown() : shown), run: (name, args) => {
       if (refused) throw new Error("no such pane");
       calls.push(["run", name, args]);
     }, hc: async (args) => {
@@ -934,8 +934,16 @@ test("closeTerminal closes the terminal's pane through Herdr first, kills it onl
     } };
   };
   const herdr = io(false);
-  assert.equal(await closeTerminal(ENTRY, herdr), "closed");
-  assert.deepEqual(herdr.calls, [["run", "pane.close", { pane: "p1" }]]);
+  assert.equal(await closeTerminal({ ...ENTRY, pane: "p9" }, herdr), "closed");
+  assert.deepEqual(herdr.calls, [["run", "pane.close", { pane: "p1" }]], "the pane that holds t1 now, not the one the entry names");
+  const remoteHerdr = io(false);
+  assert.equal(await closeTerminal(REMOTE_ENTRY, remoteHerdr), "closed");
+  assert.deepEqual(remoteHerdr.calls, [["run", "pane.close", { pane: "vps/p3" }]]);
+  for (const [name, shown] of [["no pane holds it", [{ pane: "p1", terminal: "t9" }]], ["an unreadable pane list", () => { throw new Error("gone"); }], ["no pane list", null]]) {
+    const hidden = io(false, OK, shown);
+    assert.equal(await closeTerminal(ENTRY, hidden), "killed", name);
+    assert.deepEqual(hidden.calls, [["hc", killArgs("t1")]], name);
+  }
   const local = io(true);
   assert.equal(await closeTerminal(ENTRY, local), "killed");
   assert.deepEqual(local.calls, [["hc", killArgs("t1")]]);

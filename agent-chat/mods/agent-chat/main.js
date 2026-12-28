@@ -891,7 +891,7 @@ export default class AgentChat extends View {
     try {
       if (!panes().some((p) => p?.terminal === entry.terminal)) return;
     } catch {}
-    const io = { run: (name, args) => run(name, args), hc: (args) => hc(args), exec: (command, args, options) => exec(command, args, options), terminals: () => terminals() };
+    const io = { run: (name, args) => run(name, args), hc: (args) => hc(args), exec: (command, args, options) => exec(command, args, options), panes: () => panes(), terminals: () => terminals() };
     Promise.resolve().then(() => shellIdle(entry.terminal, entry.machine, io)).catch(() => false)
       .then((idle) => (idle ? closeTerminal(entry, io) : null))
       .then((ended) => ended || parkTerminal(entry.terminal), () => parkTerminal(entry.terminal));

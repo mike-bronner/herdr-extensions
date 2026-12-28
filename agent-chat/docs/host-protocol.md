@@ -2712,12 +2712,19 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
      it by `parent`, near or far, because `hc kill` ends a terminal's
      Herdr sub-agents with it, and they are no operating system children.
      The copy reads each live terminal's `parent` with `hc get`.
-   - `pgrep -P <pid>`, run on the terminal's machine, exits 1 with no
-     output, so the shell has no child process.
+   - The terminal's address is on the session's machine.
+   - One `ps -A -o pid= -o ppid= -o tty= -o comm=`, run on the terminal's
+     machine, succeeds and lists the `pid` as a shell, and lists no other
+     process whose parent is that `pid` or that runs on the shell's tty.
+     A program that left the shell's child list but still runs on its tty,
+     such as one started with `(npm run dev &)` or a script that forks
+     twice, keeps the terminal.
 
    Any field that is missing or cannot be read hides the terminal instead.
-   To end it, the copy closes its pane with `pane.close`, else runs `hc
-   kill` on the session's machine, and hides it when both fail.
+   To end it, the copy closes the pane that a fresh `panes()` shows
+   holding the terminal, with `pane.close`. When no pane holds it or
+   Herdr refuses, it runs `hc kill` on the session's machine, and hides
+   the terminal when both fail.
 
 When Chat refuses or fails, as at its end or at a pick, or its chat ends
 before it attaches, the pane drops its terminal's `agent-chat.taking`

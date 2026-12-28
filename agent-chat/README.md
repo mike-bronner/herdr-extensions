@@ -869,10 +869,10 @@ holds it, so the chat's host copies it into its own account. When the
   process still holds it after 5 seconds, the chat starts nothing and says
   so. End that Claude Code, then switch again. Once the chat is
   attached, the terminal is ended when it holds only an idle shell: a bare
-  login or interactive shell at its prompt, with no child process and no
-  Herdr sub-agent. A terminal that still runs a program, a script, a child
-  process or a sub-agent, or whose state cannot be read, is put away and
-  keeps running.
+  login or interactive shell at its prompt, with no child process, no other
+  process on its terminal and no Herdr sub-agent. A terminal that still runs
+  a program, a script, a child process, a process left in the background or
+  a sub-agent, or whose state cannot be read, is put away and keeps running.
 - When you end Claude Code in a terminal, by `/exit` or any other way, the
   terminal stays in its pane at its shell prompt. No chat comes back by
   itself, however long the shell stays open. **Continue in chat** is the way
@@ -1043,7 +1043,7 @@ stops typing.
    tab**, so only another mod's `open` request can open a chat.
 
 5. In your layout, add the agent-chat block (see "The block copy"), so the
-   hosts of closed chats end and switched sessions come back to a chat
+   hosts of closed chats end and a focused chat's turn is marked as seen
    also when no chat pane or `agent-chat-pane` header is left.
 
 You can also give your Herdr agent the address

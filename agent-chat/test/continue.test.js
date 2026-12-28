@@ -764,7 +764,9 @@ test("the record script runs no mise without the terminal's folder, skips a reco
 });
 
 const idleCore = (extra = {}) => ({ address: "t1", state: "live", pid: 10, argv: ["/bin/sh", "-c", "line", "sh", "/work", ID, ""], foreground: { pid: 10, name: "zsh", argv: ["/bin/zsh", "-l"] }, labels: {}, parent: null, ...extra });
-function idleWorld({ target = idleCore(), others = [], listed = null, pgrep = { code: 1, stdout: "", stderr: "" }, address = "t1" } = {}) {
+const PS_ROWS = ["    1     0 ??       /sbin/launchd", "   10     9 ttys003  -zsh", "   20     1 ttys004  -zsh", "   21    20 ttys004  vim"];
+const psOut = (rows = PS_ROWS) => ({ code: 0, stdout: `${rows.join("\n")}\n`, stderr: "" });
+function idleWorld({ target = idleCore(), others = [], listed = null, ps = psOut(), address = "t1" } = {}) {
   const calls = [];
   const cores = new Map([[address, target], ...others.map((item) => [item.address, item])]);
   const io = {
@@ -776,18 +778,18 @@ function idleWorld({ target = idleCore(), others = [], listed = null, pgrep = { 
     },
     exec: async (...args) => {
       calls.push(["exec", ...args]);
-      if (typeof pgrep === "function") return pgrep();
-      return pgrep;
+      if (typeof ps === "function") return ps();
+      return ps;
     },
     terminals: () => listed ?? [{ address }, ...others.map((item) => ({ address: item.address, state: item.state ?? "live" }))],
   };
   return { io, calls };
 }
 
-test("shellIdle holds only for a live bare interactive shell in the foreground of its own terminal, with no child process and no live Herdr descendant, and asks pgrep on the terminal's machine", async () => {
+test("shellIdle holds only for a live bare interactive shell in the foreground of its own terminal, with no other process as its child or on its tty and no live Herdr descendant, and reads ps once on the terminal's machine", async () => {
   const local = idleWorld({ others: [idleCore({ address: "t5", parent: null })] });
   assert.equal(await shellIdle("t1", null, local.io), true);
-  assert.deepEqual(local.calls.filter(([kind]) => kind === "exec"), [["exec", "pgrep", ["-P", "10"], { on: null, timeout: TAIL_TIMEOUT_MS }]]);
+  assert.deepEqual(local.calls.filter(([kind]) => kind === "exec"), [["exec", "ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "tty=", "-o", "comm="], { on: null, timeout: TAIL_TIMEOUT_MS }]]);
   for (const argv of [["-zsh"], ["/bin/bash", "--login"], ["zsh", "-il"], ["fish", "--interactive"]]) {
     assert.equal(await shellIdle("t1", null, idleWorld({ target: idleCore({ foreground: { pid: 10, name: "x", argv } }) }).io), true, JSON.stringify(argv));
   }
@@ -803,9 +805,12 @@ test("shellIdle fails closed for a program, a script, a child process, an unread
     ["a -lc command", { target: idleCore({ foreground: { pid: 10, name: "zsh", argv: ["zsh", "-lc", "sleep 9"] } }) }],
     ["a -c command", { target: idleCore({ foreground: { pid: 10, name: "sh", argv: ["/bin/sh", "-c", "x"] } }) }],
     ["no shell", { target: idleCore({ foreground: { pid: 10, name: "node", argv: ["node"] } }) }],
-    ["a child process", { pgrep: { code: 0, stdout: "4242\n", stderr: "" } }],
-    ["pgrep fails", { pgrep: { code: 2, stdout: "", stderr: "bad" } }],
-    ["pgrep throws", { pgrep: () => { throw new Error("no exec"); } }],
+    ["a child process", { ps: psOut([...PS_ROWS, " 4242    10 ??       node"]) }],
+    ["another process on its tty", { ps: psOut([...PS_ROWS, " 4243     1 ttys003  npm"]) }],
+    ["its pid not in the table", { ps: psOut(PS_ROWS.filter((row) => !row.includes("ttys003"))) }],
+    ["its pid not a shell in the table", { ps: psOut(PS_ROWS.map((row) => row.replace("-zsh", "node"))) }],
+    ["ps fails", { ps: { code: 1, stdout: "", stderr: "bad" } }],
+    ["ps throws", { ps: () => { throw new Error("no exec"); } }],
     ["no foreground", { target: idleCore({ foreground: null }) }],
     ["no foreground argv", { target: idleCore({ foreground: { pid: 10, name: "zsh" } }) }],
     ["no pid", { target: idleCore({ pid: undefined }) }],
@@ -837,4 +842,20 @@ test("shellIdle fails closed for a terminal with a live Herdr descendant by pare
   assert.equal(await shellIdle("t1", null, finished.io), true, "a finished sub-agent holds nothing");
   const elsewhere = idleWorld({ others: [idleCore({ address: "vps/t5", parent: "t1" })] });
   assert.equal(await shellIdle("t1", null, elsewhere.io), true, "a terminal on another machine is not a descendant");
+});
+
+test("shellIdle is false with no process read for an address that is not on the given machine, a bare shell in the foreground under another pid, and a pid of 0 or 1", async () => {
+  const cases = [
+    ["a local address with a remote machine", "t1", "vps", {}],
+    ["a remote address with no machine", "vps/t7", null, { address: "vps/t7", target: idleCore({ address: "vps/t7" }) }],
+    ["a remote address on another machine", "vps/t7", "box", { address: "vps/t7", target: idleCore({ address: "vps/t7" }) }],
+    ["another pid in the foreground", "t1", null, { target: idleCore({ foreground: { pid: 11, name: "zsh", argv: ["zsh"] } }) }],
+    ["pid 0", "t1", null, { target: idleCore({ pid: 0, foreground: { pid: 0, name: "zsh", argv: ["zsh"] } }) }],
+    ["pid 1", "t1", null, { target: idleCore({ pid: 1, foreground: { pid: 1, name: "zsh", argv: ["zsh"] } }) }],
+  ];
+  for (const [name, address, machine, setup] of cases) {
+    const world = idleWorld(setup);
+    assert.equal(await shellIdle(address, machine, world.io), false, name);
+    assert.deepEqual(world.calls.filter(([kind]) => kind === "exec"), [], name);
+  }
 });

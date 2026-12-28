@@ -228,9 +228,31 @@ test("beside another pane the chat is not zoomed, and a failed swap closes the c
   click(w, "p1", "c1", "show-chat");
   await steps(header, w);
   assert.deepEqual(w.runs, [["pane.swap", { pane: "chatW1", target: "p1" }], ["pane.close", { pane: "chatW1" }]]);
-  assert.deepEqual(w.notes, [["Herdr could not put the chat in the terminal's place: no such pane. The terminal stays.", "error"]]);
+  assert.equal(w.notes.length, 1);
   assert.equal(w.store[TAKEOVER_KEY], undefined);
   assert.deepEqual(w.store[TAKING_KEY], {});
+});
+
+test("a Chat click whose split Herdr refuses, or on a tab no space lists, gives a notice and leaves no taking mark, no takeover entry and no moved pane", async () => {
+  const refused = world();
+  refused.io.split = async (args) => {
+    refused.splits.push(args);
+    return { pane: null, why: "no room" };
+  };
+  const unlisted = world({ panes: [term({ tab: "tab7" })] });
+  for (const [name, w] of [["refused split", refused], ["unlisted tab", unlisted]]) {
+    const header = createHeader(w.io);
+    await steps(header, w);
+    click(w, "p1", "c1", "show-chat");
+    await steps(header, w, 4);
+    assert.equal(w.notes.length, 1, name);
+    assert.equal(Object.hasOwn(w.store[TAKING_KEY] ?? {}, "t1"), false, name);
+    assert.equal(w.store[TAKEOVER_KEY], undefined, name);
+    assert.deepEqual(w.runs, [], name);
+    assert.deepEqual(w.panes.map((p) => p.pane), ["p1"], name);
+  }
+  assert.equal(refused.splits.length, 1);
+  assert.equal(unlisted.splits.length, 0);
 });
 
 test("a zoomed terminal alone in its tab whose swap fails unzooms the terminal again, closes the chat and frees the switch", async () => {

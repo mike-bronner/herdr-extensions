@@ -5757,6 +5757,28 @@ test("with no message box, the summary still shows above the agent rows", async 
   assert.ok(globalThis.drawn.includes(sessionHeading(view.crew(), view.shownCards())));
 });
 
+test("the agents summary shows once, above the agent rows, while Back to terminal is offered after a refused or failed takeover, and while the switch to a terminal runs", async () => {
+  const { view } = await sessionPane();
+  await hostInit(view);
+  hostAppend(SESSION_ID, [startTask("a910")], { session_state: "running", branch: "feat/agent-chat" });
+  await view.source.tick();
+  const states = [
+    ["refused takeover", () => { view.takeover = { entry: { terminal: "t1", machine: null }, refused: "running" }; }, "chat-back"],
+    ["failed takeover", () => { view.takeover = { entry: { terminal: "t1", machine: null }, failure: "lost" }; }, "chat-back"],
+    ["switching", () => { view.takeover = null; view.switching = true; }, "chat-switching"],
+  ];
+  for (const [name, enter, bar] of states) {
+    enter();
+    draw(view);
+    assert.ok(view.crew().length > 0, name);
+    assert.ok(hasId(bar) && !hasId("chat-composer"), name);
+    assert.equal(globalThis.tree.filter(([, kid]) => kid === "chat-agents").length, 1, name);
+    const dock = kidsOf("chat-dock");
+    assert.ok(dock.indexOf("chat-agents") >= 0 && dock.indexOf("chat-agents") < dock.indexOf("chat-agents-list"), name);
+  }
+  view.switching = false;
+});
+
 test("when the host ends, a session pane's running task rows go and the main agent's row is done", async () => {
   const { view } = await sessionPane({ state: "running" });
   hostAppend(SESSION_ID, [
@@ -6277,6 +6299,8 @@ function hostContinues(id, cwd) {
   writeFileSync(join(dir, "state.json"), JSON.stringify(continueState(id, cwd, Buffer.byteLength(log))));
 }
 
+const PS_ARGS = ["-A", "-o", "pid=", "-o", "ppid=", "-o", "tty=", "-o", "comm="];
+const psTable = (more = []) => ({ code: 0, stdout: `${["    1     0 ??       /sbin/launchd", "   10     9 ttys003  -zsh", ...more].join("\n")}\n`, stderr: "" });
 function continueMachine(t, { sessions = () => [continueEntry(CONTINUE_ID)], remote = false, core = {}, record = null } = {}) {
   const calls = chatMachine();
   for (const id of [CONTINUE_ID, PICKED_ID]) rmSync(hostDir(id), { recursive: true, force: true });
@@ -6289,7 +6313,7 @@ function continueMachine(t, { sessions = () => [continueEntry(CONTINUE_ID)], rem
     calls.push(["exec", command, args, options]);
     if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
     if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
-    if (command === "pgrep") return { code: 1, stdout: "", stderr: "" };
+    if (command === "ps") return psTable();
     if (args[0] === "-e") return record && args[2] === String(record.pid) ? { code: 0, stdout: JSON.stringify({ dir: "/Users/me/.claude-work", record }), stderr: "" } : { code: 1, stdout: "", stderr: "ENOENT" };
     if (args[1] === "sessions") return { code: 0, stdout: JSON.stringify({ sessions: sessions(args) }), stderr: "" };
     if (args[1] === "tail") {
@@ -7148,7 +7172,7 @@ test("Chat on a remote terminal takes the session from its agent-chat.terminal l
   await until(() => copies.chat.chat?.attached);
   await until(() => commands.length === 4);
   assert.deepEqual(commands, [...handedOver(copies, TAKE_REMOTE), ["pane.close", { pane: "vps/p3" }]], "the terminal holds only an idle shell, so it is closed, not parked");
-  assert.deepEqual(calls.filter(([kind, command]) => kind === "exec" && command === "pgrep").map(([, , args, options]) => [args, options.on]), [[["-P", "10"], "vps"]]);
+  assert.deepEqual(calls.filter(([kind, command]) => kind === "exec" && command === "ps").map(([, , args, options]) => [args, options.on]), [[PS_ARGS, "vps"]]);
   const [run] = hcRuns(calls);
   assert.deepEqual([run[run.indexOf("--id") + 1], run[run.indexOf("--on") + 1], run.includes("--resume")], [PICKED_ID, "vps", true]);
   assert.deepEqual(store["agent-chat.hosted"][copies.pane], { session: PICKED_ID, machine: "vps", takeover: copies.token });
@@ -7170,7 +7194,7 @@ test("a chat pane that an older header copy opens by itself for an automatic ret
     await settle();
     assert.deepEqual(commands, [...autoSplit(copies, target), ["pane.close", { pane: copies.pane }]], target.terminal);
     assert.deepEqual(livePanes.map((p) => p.pane), [target.pane], target.terminal);
-    assert.deepEqual([hcRuns(calls), exitSends(calls), sessionsCalls(calls), calls.filter(([kind, command]) => kind === "exec" && command === "pgrep")], [[], [], [], []], target.terminal);
+    assert.deepEqual([hcRuns(calls), exitSends(calls), sessionsCalls(calls), calls.filter(([kind, command]) => kind === "exec" && command === "ps")], [[], [], [], []], target.terminal);
     assert.deepEqual([notes, store["agent-chat.taking"], store["agent-chat.takeover"]], [[], {}, {}], target.terminal);
   }
 });
@@ -7940,13 +7964,15 @@ test("Chat refuses when Claude Code does not exit within the wait, and fails wit
   assert.ok(!commands.some(([name]) => name === "terminal.park"));
 });
 
-test("a takeover copy that closes while Claude Code exits in the terminal writes no start offer and no hosted record, parks nothing and shows no notice", async (t) => {
+test("a takeover copy that closes while Claude Code exits in the terminal writes no start offer and no hosted record, parks nothing, shows no notice and frees the terminal's taking mark", async (t) => {
   const calls = continueMachine(t);
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls) });
   await until(() => exitSends(calls).length === 1);
+  assert.equal(Object.hasOwn(store["agent-chat.taking"] ?? {}, "t1"), true, "the switch holds the terminal");
   await copies.chat.close();
   await until(() => sessionsCalls(calls).length === 1);
   await settle();
+  assert.equal(Object.hasOwn(store["agent-chat.taking"] ?? {}, "t1"), false, "the closed pane frees the terminal");
   assert.deepEqual([store["agent-chat.start"], store["agent-chat.hosted"]], [undefined, undefined]);
   assert.deepEqual(commands, handedOver(copies));
   assert.deepEqual([hcRuns(calls), notes], [[], []]);
@@ -7969,7 +7995,7 @@ test("Chat on a terminal left with only an idle shell ends it once the chat atta
       };
     } });
     await until(() => copies.chat.chat?.attached && !copies.chat.takeover);
-    await until(() => calls.some(([kind, command]) => kind === "exec" && command === "pgrep"));
+    await until(() => calls.some(([kind, command]) => kind === "exec" && command === "ps"));
     await settle();
     const tail = closes ? [["pane.close", { pane: "p1" }]] : killed === 0 ? [] : [["terminal.park", { terminal: "t1" }]];
     assert.deepEqual(commands, [...handedOver(copies), ...tail], `${closes} ${killed}`);
@@ -7978,22 +8004,23 @@ test("Chat on a terminal left with only an idle shell ends it once the chat atta
   }
 });
 
-test("Chat hides a taken-over terminal once the chat attaches, and never ends it, when it runs a program or a script, has a child process or a live Herdr sub-agent, or its state cannot be read", async (t) => {
+test("Chat hides a taken-over terminal once the chat attaches, and never ends it, when it runs a program or a script, has a child process, another process on its tty or a live Herdr sub-agent, or its state cannot be read", async (t) => {
   const shell = (extra = {}) => ({ t1: { ...idleShell("t1").t1, ...extra } });
   const cases = [
     ["a program", { core: shell({ foreground: { pid: 11, name: "node", argv: ["node", "server.js"] } }) }],
     ["a script", { core: shell({ foreground: { pid: 10, name: "bash", argv: ["bash", "job.sh"] } }) }],
-    ["a child process", { core: shell(), pgrep: { code: 0, stdout: "4242\n", stderr: "" } }],
+    ["a child process", { core: shell(), ps: psTable([" 4242    10 ??       node"]) }],
+    ["another process on its tty", { core: shell(), ps: psTable([" 4243     1 ttys003  npm"]) }],
     ["a live sub-agent", { core: { ...shell(), t60: { address: "t60", state: "live", parent: "t1" } }, others: [{ address: "t60", state: "live" }] }],
     ["another live terminal that cannot be read", { core: { ...shell(), t61: null }, others: [{ address: "t61", state: "live" }] }],
     ["an unreadable state", { core: { t1: null } }],
     ["no labels", { core: shell({ labels: undefined }) }],
   ];
-  for (const [name, { core, pgrep = null, others = [] }] of cases) {
+  for (const [name, { core, ps = null, others = [] }] of cases) {
     const calls = continueMachine(t, { core });
-    if (pgrep) {
+    if (ps) {
       const exec = globalThis.host.exec;
-      globalThis.host.exec = async (command, args, options) => (command === "pgrep" ? (calls.push(["exec", command, args, options]), pgrep) : exec(command, args, options));
+      globalThis.host.exec = async (command, args, options) => (command === "ps" ? (calls.push(["exec", command, args, options]), ps) : exec(command, args, options));
     }
     const copies = await takeoverFrom(TAKE_LOCAL, { setup: () => {
       live = [{ ...live[0], argv: ["/bin/sh", "-c", "line", "sh", TAKE_LOCAL.cwd, CONTINUE_ID, ""] }, ...others];
@@ -8653,6 +8680,8 @@ test("a terminal that Chat parked holds the session only while Claude Code runs 
     return { code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" };
   } });
   const terminal = (address) => live.find((entry) => entry.address === address);
+  const innerExec = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => (command === "ps" ? psTable() : innerExec(command, args, options));
   const inner = globalThis.host.hc;
   globalThis.host.hc = async (args) => {
     if (args[0] === "label") {

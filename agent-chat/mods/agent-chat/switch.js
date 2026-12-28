@@ -340,10 +340,13 @@ const argvSession = (terminals, terminal) => {
   return UUID.test(argv?.[5] ?? "") && marked(argv, argv[5]) ? argv[5] : null;
 };
 
-export async function closeTerminal({ terminal, pane, machine }, io) {
+export async function closeTerminal({ terminal, machine }, io) {
   try {
-    io.run("pane.close", { pane });
-    return "closed";
+    const pane = listOf(io.panes()).find((item) => item.terminal === terminal)?.pane;
+    if (text(pane)) {
+      io.run("pane.close", { pane });
+      return "closed";
+    }
   } catch {}
   return onMachine(terminal, machine) && (await hcRun(io, killArgs(terminal)))?.code === 0 ? "killed" : null;
 }

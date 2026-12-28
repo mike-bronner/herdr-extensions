@@ -104,15 +104,32 @@ async function anyDescendant(terminal, terminals, hc) {
   return false;
 }
 
+const NO_TTY = new Set(["?", "??", "-", ""]);
+
+async function processTable(machine, exec) {
+  const result = await Promise.resolve().then(() => exec("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "tty=", "-o", "comm="], { on: machine, timeout: TAIL_TIMEOUT_MS })).catch(() => null);
+  if (result?.code !== 0 || typeof result.stdout !== "string") return null;
+  return result.stdout.split("\n").filter((line) => line.trim() !== "").map((line) => {
+    const [pid, ppid, tty, ...comm] = line.trim().split(/\s+/);
+    return { pid: Number(pid), ppid: Number(ppid), tty, comm: comm.join(" ") };
+  });
+}
+
+function aloneOnTty(pid, table) {
+  const own = table.find((row) => row.pid === pid);
+  if (!own || !SHELL.test(baseName(own.comm))) return false;
+  return !table.some((row) => row.pid !== pid && (row.ppid === pid || (!NO_TTY.has(own.tty) && row.tty === own.tty)));
+}
+
 export async function shellIdle(terminal, machine, io) {
-  if (!text(terminal)) return false;
+  if (!text(terminal) || machinePart(terminal) !== (text(machine) ? `${machine}/` : "")) return false;
   const core = await readCore(io.hc, terminal);
   const front = core?.foreground;
   if (core?.state !== "live" || !Number.isInteger(core.pid) || core.pid <= 1 || front?.pid !== core.pid || !bareShell(front.argv)) return false;
   if (core.labels === null || typeof core.labels !== "object" || Array.isArray(core.labels) || !(core.parent === null || text(core.parent))) return false;
   if (await anyDescendant(terminal, io.terminals(), io.hc)) return false;
-  const found = await Promise.resolve().then(() => io.exec("pgrep", ["-P", String(core.pid)], { on: machine, timeout: TAIL_TIMEOUT_MS })).catch(() => null);
-  return found?.code === 1 && String(found.stdout ?? "").trim() === "";
+  const table = await processTable(machine, io.exec);
+  return table !== null && aloneOnTty(core.pid, table);
 }
 
 export const MISE_WAIT_MS = 5000;
