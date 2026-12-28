@@ -126,14 +126,26 @@ round close button, or a click beside it closes it. Its content scrolls.
   account kept from an earlier check. A machine with nothing saved says that
   it is checking while a check runs or is due, and that it is not checked
   yet when no usage block runs.
-- **Projects:** what each project cost over the last 7, 30 or 90 days, from
-  the agents' own records (see Usage history below). Choose the range at the
-  top.
-  - One card per project, most expensive first: its name, working time,
-    tokens in and out, and estimated cost.
+- **Projects:** what each account and each of its projects cost over the
+  last 7, 30 or 90 days, from the agents' own records (see Usage history
+  below). Choose the range at the top.
+  - One group per account with use in the range, most expensive first. Each
+    group is named as its chart in Trends is, and use in an agent folder
+    that no signed-in account owns, such as OpenCode's, is a group of its
+    own. A group shows its working time, tokens in and out, estimated cost
+    and a bar by model, which add up its projects.
+  - Every group starts closed. Click a group, or Tab to it and press Enter
+    or Space, to open it and show one card per project under its figures,
+    most expensive first: the project's name, working time, tokens in and
+    out, estimated cost, bar and models. Several groups can be open at
+    once. A group stays open through a change of range or tab, and in the
+    next window, while Herdr runs. A closed group draws none of its cards.
+  - A project used from two accounts has a card in each group, with that
+    account's share of it. The groups add up to all projects.
   - Tokens in include cached tokens: cache reads and cache writes.
-  - The bar splits the cost by model. All bars share one scale, so the
-    longest bar is the most expensive project.
+  - The bar splits the cost by model. All bars, groups and projects alike,
+    share one scale: the most expensive group has the longest bar, and the
+    bars of a group's projects together are as long as the group's bar.
   - Under the bar each model is named with its cost. A model keeps its color
     in every project: oranges for Claude Code, blues for Codex, green for
     OpenCode. Models past the first three Claude, two Codex or one OpenCode
@@ -209,7 +221,11 @@ round close button, or a click beside it closes it. Its content scrolls.
 - **Keyboard:** the window takes the keyboard when it opens. Tab moves
   between the tabs and the close button, and Enter or Space uses the one in
   focus. Left and Right change the tab. On Projects and Trends, Tab also
-  reaches the range, and Left and Right on it change the range. On Trends,
+  reaches the range, and Left and Right on it change the range. On
+  Projects, Tab then reaches each account group in the order they show,
+  and Enter or Space opens or closes it. When a group leaves, such as
+  after a change of range, the keyboard moves to the group in its place.
+  On Trends,
   Tab then reaches Cost and Tokens and each chart, the total first and then
   the accounts in the order they show. When an account chart leaves, such
   as after a change of range, the keyboard moves to the chart in its place,
@@ -218,7 +234,8 @@ round close button, or a click beside it closes it. Its content scrolls.
   short step and Page Up and Page Down about a screen, from wherever the
   view stands, also after a wheel scroll. Home and End go to the top and the
   bottom. Escape closes the window. Each tab, the close button, each card and
-  each bar has a spoken label.
+  each bar has a spoken label. A Projects group says its account, its
+  figures, how many projects it has and whether it is open.
 
 ## Saved figures
 

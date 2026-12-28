@@ -2528,7 +2528,17 @@ async function deliver(block, command = "scan") {
   await block.cx.settle();
 }
 
-const cards = (view) => (byId(view, "proj-cards")?.kids ?? []).map((k) => flat(find(k, `${k.id}-name`))[0]);
+const groupsOf = (view) => byId(view, "proj-accounts")?.kids ?? [];
+const isOpen = (view, g) => call(byId(view, `${g.id}-sum`), "accessibility_label")[1].endsWith(", expanded");
+const toggle = (view, g) => call(byId(view, `${g.id}-sum`), "on_click")[1]({}, context());
+function openAll(view) {
+  for (const g of groupsOf(view)) if (!isOpen(view, g)) toggle(view, g);
+}
+const projectCards = (view) => {
+  openAll(view);
+  return groupsOf(view).flatMap((g) => find(g, `${g.id}-projects`)?.kids ?? []);
+};
+const cards = (view) => projectCards(view).map((k) => flat(find(k, `${k.id}-name`))[0]);
 const spins = (node) => (typeof node === "string" ? false : node.calls.some(([k]) => k === "spin") || node.kids.some(spins));
 
 test("Projects asks the block once for a scan of each machine and shows one card per project, most expensive first, one project on two machines as one", async () => {
@@ -2584,7 +2594,7 @@ test("a draw never waits on a scan: the tab says a scan runs, keeps the figures 
   const first = deferred();
   scanReplies[""] = () => first.promise;
   await deliver(block);
-  assert.equal(byId(win.view, "proj-cards"), null);
+  assert.equal(byId(win.view, "proj-accounts"), null);
   assert.ok(spins(byId(win.view, "proj-notices")));
   assert.equal(byId(win.view, "proj-empty"), null);
   first.resolve(scanned([crow({ input: 1e6 })]));
@@ -2736,23 +2746,35 @@ test("the range shows 7, 30 or 90 days, by click and by keyboard, and stays chos
   pick(view, cx, "limits");
 });
 
-test("each card has a bar on one shared scale with one part per priced model, the same model alike in every card, and a legend naming every model", async () => {
+test("every account and project bar is on one shared scale, with one part per priced model, so an account's bar is as long as its projects' bars together, the same model alike in every card, and a legend naming every model", async () => {
   scanReplies[""] = scanned([
     crow({ project: "/r/a", input: 3e6 }),
-    crow({ project: "/r/a", agent: "codex", model: "gpt-6.2-sol", input: 1e6 }),
+    crow({ project: "/r/a", model: "claude-sonnet-5-6", input: 1e6 }),
+    crow({ project: "/r/a", agent: "codex", home: "/Users/m/.codex", model: "gpt-6.2-sol", input: 1e5 }),
     crow({ project: "/r/b", input: 1e6 }),
     crow({ project: "/r/b", model: "claude-new-9", input: 5 }),
   ]);
   const { block, win } = await projects();
   await deliver(block);
   const { view } = win;
-  const segs = (i) => byId(view, `proj-${i}-bar`).kids.map((k) => ({ w: parseFloat(call(k, "w")[1]), bg: call(k.kids[0], "bg")[1] }));
-  const a = segs(0);
-  const b = segs(1);
+  openAll(view);
+  const segs = (id) => byId(view, `${id}-bar`).kids.map((k) => ({ w: parseFloat(call(k, "w")[1]), bg: call(k.kids[0], "bg")[1] }));
+  const length = (parts) => parts.reduce((x, p) => x + p.w, 0);
+  const byColor = (parts) => parts.reduce((m, p) => m.set(p.bg, (m.get(p.bg) ?? 0) + p.w), new Map());
+  const [first, second] = groupsOf(view).map((g) => g.id);
+  const a = segs("proj-0");
+  const b = segs("proj-1");
+  const c = segs("proj-2");
   assert.equal(a.length, 2);
   assert.equal(b.length, 1);
-  assert.ok(Math.abs(a[0].w + a[1].w - 100) < 1e-9);
-  assert.ok(Math.abs(b[0].w - a[0].w / 3 * (3e6 / 3e6) * (1e6 / 3e6) * 3) < 1e-9);
+  assert.ok(Math.abs(length(segs(first)) - 100) < 1e-9);
+  const own = byColor(segs(first));
+  const parts = byColor([...a, ...b]);
+  assert.deepEqual([...own.keys()].sort(), [...parts.keys()].sort());
+  for (const [bg, w] of own) assert.ok(Math.abs(parts.get(bg) - w) < 1e-9, bg);
+  assert.ok(length(segs(second)) > 0 && length(segs(second)) < length(a));
+  assert.ok(Math.abs(length(c) - length(segs(second))) < 1e-9);
+  assert.ok(Math.abs(a[0].w - 3 * b[0].w) < 1e-9);
   assert.equal(b[0].bg, a[0].bg);
   assert.notEqual(a[1].bg, a[0].bg);
   assert.equal(byId(view, "proj-1-models").kids.length, 2);
@@ -2768,6 +2790,7 @@ test("a project whose models have no price draws no bar and is not shown as cost
   scanReplies[""] = scanned([crow({ model: "mystery", input: 5 })]);
   const { block, win } = await projects();
   await deliver(block);
+  openAll(win.view);
   assert.equal(byId(win.view, "proj-0-bar"), null);
   const { usd } = await import("../mods/usage/projects.js");
   assert.ok(!flat(byId(win.view, "proj-0-cost")).join("").startsWith(usd(0)));
@@ -2816,7 +2839,7 @@ test("with no usage in the range, Projects says so; before any read it does not"
   assert.equal(byId(win.view, "proj-empty"), null);
   await deliver(block);
   assert.ok(byId(win.view, "proj-empty"));
-  assert.equal(byId(win.view, "proj-cards"), null);
+  assert.equal(byId(win.view, "proj-accounts"), null);
   pick(win.view, win.cx, "limits");
 });
 
@@ -2825,6 +2848,7 @@ test("in a narrow window a card puts its name and cost on the first line and its
   const { block, win } = await projects();
   await deliver(block);
   const { view, cx } = win;
+  openAll(view);
   const direct = () => byId(view, "proj-0-head").kids.map((k) => k.id);
   assert.ok(direct().includes("proj-0-cost"));
   call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
@@ -2917,8 +2941,8 @@ test("a card shows the project's own figures, and its spoken label carries them,
   const { summarize } = await import("../mods/usage/history.js");
   scanReplies[""] = scanned([
     crow({ input: 1e6, output: 2000, cacheRead: 5e6, cacheWrite: 1000 }),
-    crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 10 }),
-    crow({ agent: "opencode", model: "free-model", input: 20 }),
+    crow({ model: "free-model", recordedCost: 1.25, input: 10 }),
+    crow({ model: "free-model", input: 20 }),
     crow({ model: "mystery", input: 30 }),
   ], [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/Users/m/Developer/shop", seconds: 5400 }]);
   const { block, win } = await projects();
@@ -2926,6 +2950,7 @@ test("a card shows the project's own figures, and its spoken label carries them,
   const { view } = win;
   const [p] = summarize([{ name: null, layout: "ready" }], 30).projects;
   assert.equal(p.input, 1e6 + 5e6 + 1000 + 10 + 20 + 30);
+  openAll(view);
   assert.deepEqual(flat(byId(view, "proj-0-time")), [hours(5400)]);
   assert.ok(flat(byId(view, "proj-0-in"))[0].startsWith(tokens(p.input)));
   assert.ok(flat(byId(view, "proj-0-out"))[0].startsWith(tokens(2000)));
@@ -2939,8 +2964,8 @@ test("a card shows the project's own figures, and its spoken label carries them,
   const legend = byId(view, "proj-0-models").kids.map((k) => flat(k).join(" "));
   assert.equal(legend.length, 3);
   assert.ok(legend[0].includes(modelName("claude", "claude-opus-5-5")) && legend[0].includes(usd(p.models[0].cost)));
-  assert.ok(legend[1].includes(modelName("opencode", "free-model")) && legend[1].includes(usd(1.25)));
-  assert.notEqual(legend[1], `${modelName("opencode", "free-model")} ${usd(1.25)}`);
+  assert.ok(legend[1].includes(modelName("claude", "free-model")) && legend[1].includes(usd(1.25)));
+  assert.notEqual(legend[1], `${modelName("claude", "free-model")} ${usd(1.25)}`);
   assert.ok(legend[2].includes(modelName("claude", "mystery")) && !legend[2].includes("$"));
   pick(view, win.cx, "limits");
 });
@@ -3001,6 +3026,7 @@ test("a recorded cost on part of a model's use shows in the bar and the legend, 
   scanReplies[""] = scanned([crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 1 }), crow({ agent: "opencode", model: "free-model", input: 2 })]);
   const { block, win } = await projects();
   await deliver(block);
+  openAll(win.view);
   assert.equal(byId(win.view, "proj-0-bar").kids.length, 1);
   assert.ok(flat(byId(win.view, "proj-0-model0")).join(" ").includes(usd(1.25)));
   assert.ok(flat(byId(win.view, "proj-0-cost")).join(" ").includes(usd(1.25)));
@@ -3048,12 +3074,15 @@ for (const [count, label] of [[50, "the real count of projects"], [300, "six tim
     await deliver(block);
     const { view, cx } = win;
     call(byId(view, "usage-window-range-90"), "on_click")[1]({}, cx);
+    openAll(view);
     const time = (draw) => { const at = performance.now(); draw(); return performance.now() - at; };
     const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
     const cold = median(Array.from({ length: 7 }, () => { history.version++; return time(() => view.render()); }));
     const warm = median(Array.from({ length: 7 }, () => time(() => view.render())));
     t.diagnostic(`${count} projects: median first draw after a scan ${cold.toFixed(1)} ms, median later draw ${warm.toFixed(1)} ms`);
-    assert.equal(byId(view, "proj-cards").kids.length, count);
+    const listed = groupsOf(view).reduce((n, g) => n + Number(call(byId(view, `${g.id}-sum`), "accessibility_label")[1].match(/(\d+) projects?,/)[1]), 0);
+    assert.ok(listed >= count);
+    assert.equal(projectCards(view).length, listed);
     assert.ok(cold < 50, `the median first draw took ${cold} ms`);
     assert.ok(warm < 50, `the median later draw took ${warm} ms`);
     call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
@@ -4650,10 +4679,10 @@ test("each model has the color and the legend entry it has in Projects, in every
     assert.equal(new Set(seen).size, 1, `${days}`);
     const trend = colors([C, X]);
     pick(view, cx, "projects");
-    assert.deepEqual(colors(["proj-0", "proj-1"]), trend, `${days}`);
+    assert.deepEqual(colors(projectCards(view).map((k) => k.id)), trend, `${days}`);
     if (days === 90) {
       const old = nameOfModel("claude", "claude-opus-4-1");
-      const projectsOld = call(markOf(view, ["proj-0", "proj-1"].find((l) => legendItem(view, l, old)), old), "bg")[1];
+      const projectsOld = call(markOf(view, projectCards(view).map((k) => k.id).find((l) => legendItem(view, l, old)), old), "bg")[1];
       pick(view, cx, "trends");
       assert.equal(call(markOf(view, C, old), "bg")[1], projectsOld);
     } else pick(view, cx, "trends");
@@ -4886,7 +4915,7 @@ test("unpriced models, failed machines, unreadable folders and unfinished scans 
   assert.ok(!text(view, `${C}-models`).includes(usdOf(0)));
   pick(view, cx, "projects");
   assert.deepEqual(flat(byId(view, "proj-notices")), lines);
-  const projectMark = markOf(view, ["proj-0", "proj-1"].find((l) => byId(view, `${l}-models`) && legendItem(view, l, name)), name);
+  const projectMark = markOf(view, projectCards(view).map((k) => k.id).find((l) => byId(view, `${l}-models`) && legendItem(view, l, name)), name);
   const style = (mark) => ["bg", "border", "border_color"].map((k) => Boolean(call(mark, k)));
   assert.deepEqual(style(trendMark), style(projectMark));
   assert.deepEqual(style(trendMark), [false, true, true]);
@@ -5102,6 +5131,7 @@ test("the spoken forms of a partly priced and a fully unpriced model say what Pr
   assert.ok(trend[1].includes(none) && !trend[1].includes("$"), trend[1]);
   assert.notEqual(trend[0].split(usdOf(2))[1], "");
   pick(view, cx, "projects");
+  openAll(view);
   assert.deepEqual([spoken("proj-0", partly), spoken("proj-0", none)], trend);
   pick(view, cx, "trends");
   focusOn(view, X);
@@ -5114,4 +5144,172 @@ test("the spoken forms of a partly priced and a fully unpriced model say what Pr
   const yesterday = spoken(X, partly);
   assert.ok(yesterday.includes(partly) && !yesterday.includes("$"), yesterday);
   leave(win);
+});
+
+const { namesOf: namesFor } = await import("../mods/usage/names.js");
+const { costText: costOf, hours: hoursOf, spokenAccount } = await import("../mods/usage/projects.js");
+const gamma = () => claude({ name: ".claude-gamma", folder: "/Users/m/.claude-gamma", label: "Gamma Co", organization: "Gamma Co" });
+const gammaRows = () => [
+  crow({ home: "/Users/m/.claude-gamma", project: "/r/one", input: 3e6, output: 100 }),
+  crow({ home: "/Users/m/.claude-gamma", project: "/r/two", model: "claude-sonnet-5-6", input: 1e6, cacheRead: 2e6 }),
+  crow({ home: "/Users/m/.claude-gamma", project: "/r/two", model: "mystery", input: 40 }),
+  crow({ agent: "codex", home: "/Users/m/.codex-gamma", project: "/r/one", model: "gpt-6.2-sol", input: 2e6, output: 300, day: dayOf(START, 10) }),
+  crow({ agent: "opencode", home: "/Users/m/.local/share/opencode-gamma", project: "/r/two", model: "big-pickle", input: 5e5 }),
+];
+const gammaTime = () => [
+  { day: dayOf(START), agent: "claude", home: "/Users/m/.claude-gamma", project: "/r/one", seconds: 3600 },
+  { day: dayOf(START), agent: "claude", home: "/Users/m/.claude-gamma", project: "/r/two", seconds: 600 },
+  { day: dayOf(START, 10), agent: "codex", home: "/Users/m/.codex-gamma", project: "/r/one", seconds: 1200 },
+];
+const groupsIn = (days) => summarizeHistory(listed, days, now, signedIn()).accounts;
+const sumLabel = (view, g) => label(view, `${g.id}-sum`);
+const closeAll = (view) => { for (const g of groupsOf(view)) if (isOpen(view, g)) toggle(view, g); };
+const focusedGroup = (view) => groupsOf(view).find((g) => call(byId(view, `${g.id}-sum`), "track_focus")?.[1].focused)?.id;
+
+async function gammaWin() {
+  replies[""] = answer([gamma()]);
+  scanReplies[""] = scanned(gammaRows(), gammaTime());
+  const { block, win } = await projects();
+  await deliver(block);
+  return win;
+}
+
+test("Projects shows one collapsed group per account with use in the range, named as in Trends, with its time, tokens, cost and a subtotal bar by model, and draws no project of a collapsed group", async () => {
+  const { view, cx } = await gammaWin();
+  const groups = groupsIn(30);
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groupsOf(view).map((g) => g.id), groups.map((g) => `proj-${g.id}`));
+  const names = namesFor(groups, signedIn(), false);
+  for (const g of groups) {
+    const id = `proj-${g.id}`;
+    const title = names.get(g.id);
+    assert.equal(isOpen(view, { id }), false, id);
+    assert.equal(byId(view, `${id}-projects`), null, id);
+    assert.equal(text(view, `${id}-name`), title.name);
+    assert.equal(byId(view, `${id}-label`) && text(view, `${id}-label`), title.label ?? "");
+    assert.equal(byId(view, `${id}-plan`) ? text(view, `${id}-plan`) : null, title.plan);
+    assert.equal(Boolean(byId(view, `${id}-unknown`)), !title.known);
+    assert.equal(text(view, `${id}-time`), hoursOf(g.seconds));
+    assert.equal(text(view, `${id}-in`), `${tokensOf(g.input)} in`);
+    assert.equal(text(view, `${id}-out`), `${tokensOf(g.output)} out`);
+    assert.equal(text(view, `${id}-cost`), costOf(g));
+    assert.equal(byId(view, `${id}-bar`)?.kids.length ?? 0, g.models.filter((m) => m.cost > 0).length);
+    assert.equal(byId(view, `${id}-models`).kids.length, g.models.length);
+    assert.equal(sumLabel(view, { id }), spokenAccount(g, title, false));
+  }
+  assert.equal(byId(view, "proj-0"), null);
+  assert.deepEqual(groups.map((g) => names.get(g.id).known).sort(), [false, false, true]);
+  assert.ok(groups.some((g) => g.agent === "opencode" && !names.get(g.id).known));
+  const ids = everything(byId(view, "usage-window-projects")).filter((x) => /^proj-/.test(x));
+  assert.ok(ids.every((x) => !x.includes("@") && !x.includes("example")), ids.join(" "));
+  pick(view, cx, "limits");
+});
+
+test("the account subtotals add up to the overall figures, and each account's projects add up to its subtotal, unknown accounts included", async () => {
+  const { view, cx } = await gammaWin();
+  const near = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
+  for (const days of [7, 30, 90]) {
+    range(view, cx, days);
+    const s = summarizeHistory(listed, days, now, signedIn());
+    assert.deepEqual(groupsOf(view).map((g) => g.id), s.accounts.map((g) => `proj-${g.id}`));
+    for (const f of ["seconds", "input", "uncached", "output", "cost"]) {
+      assert.ok(near(s.accounts.reduce((a, g) => a + g[f], 0), s.projects.reduce((a, p) => a + p[f], 0)), `${days} ${f}`);
+      for (const g of s.accounts) assert.ok(near(g.projects.reduce((a, p) => a + p[f], 0), g[f]), `${days} ${f} ${g.id}`);
+    }
+  }
+  range(view, cx, 30);
+  pick(view, cx, "limits");
+});
+
+test("an account opens by click into its projects, each with its own figures and bar, several stay open at once, and a click closes one again", async () => {
+  const { view, cx } = await gammaWin();
+  const groups = groupsIn(30);
+  const [first, second] = groups.map((g) => ({ id: `proj-${g.id}`, g }));
+  toggle(view, first);
+  assert.equal(isOpen(view, first), true);
+  assert.ok(sumLabel(view, first).endsWith(", expanded"));
+  const shown = byId(view, `${first.id}-projects`).kids;
+  assert.deepEqual(shown.map((k) => text(view, `${k.id}-name`)), first.g.projects.map((p) => p.name));
+  first.g.projects.forEach((p, i) => {
+    const id = shown[i].id;
+    assert.equal(text(view, `${id}-time`), hoursOf(p.seconds));
+    assert.equal(text(view, `${id}-in`), `${tokensOf(p.input)} in`);
+    assert.equal(text(view, `${id}-out`), `${tokensOf(p.output)} out`);
+    assert.equal(text(view, `${id}-cost`), costOf(p));
+    assert.equal(byId(view, `${id}-bar`)?.kids.length ?? 0, p.models.filter((m) => m.cost > 0).length);
+    assert.equal(byId(view, `${id}-models`).kids.length, p.models.length);
+  });
+  assert.equal(byId(view, `${second.id}-projects`), null);
+  toggle(view, second);
+  assert.equal(byId(view, `${first.id}-projects`).kids.length, first.g.projects.length);
+  assert.equal(byId(view, `${second.id}-projects`).kids.length, second.g.projects.length);
+  toggle(view, first);
+  assert.equal(byId(view, `${first.id}-projects`), null);
+  assert.ok(sumLabel(view, first).endsWith(", collapsed"));
+  assert.ok(byId(view, `${second.id}-projects`));
+  closeAll(view);
+  pick(view, cx, "limits");
+});
+
+test("an open account stays open through a redraw, a change of range, a change of tab, and closing and opening the window", async () => {
+  const { view, cx } = await gammaWin();
+  const [g] = groupsOf(view);
+  toggle(view, g);
+  view.render();
+  assert.equal(isOpen(view, g), true);
+  range(view, cx, 7);
+  assert.equal(isOpen(view, g), true);
+  range(view, cx, 90);
+  assert.equal(isOpen(view, g), true);
+  pick(view, cx, "trends");
+  pick(view, cx, "projects");
+  assert.equal(isOpen(view, g), true);
+  press(view, cx, "escape");
+  const next = openWin("overlay-9");
+  assert.ok(byId(next.view, "usage-window-projects"));
+  assert.equal(isOpen(next.view, g), true);
+  assert.ok(byId(next.view, `${g.id}-projects`));
+  closeAll(next.view);
+  range(next.view, next.cx, 30);
+  pick(next.view, next.cx, "limits");
+});
+
+test("each account is reached with Tab, opens and closes with Enter or Space, and when one vanishes the keyboard moves to the account in its place", async () => {
+  const { view, cx } = await gammaWin();
+  view.render(cx);
+  later(cx);
+  const sums = () => groupsOf(view).map((g) => byId(view, `${g.id}-sum`));
+  assert.equal(sums().length, 3);
+  for (const s of sums()) assert.deepEqual(call(s, "role"), ["role", "button"]);
+  assert.deepEqual(sums().map((s) => call(s, "tab_index")[1]), [0, 1, 2].map((k) => HANDLE.charts + k));
+  assert.equal(new Set(sums().map((s) => call(s, "track_focus")[1])).size, 3);
+  const codexGroup = groupsIn(30).find((g) => g.agent === "codex");
+  const gone = { id: `proj-${codexGroup.id}` };
+  const at = groupsOf(view).findIndex((g) => g.id === gone.id);
+  focusOn(view, `${gone.id}-sum`);
+  press(view, cx, "enter");
+  assert.equal(isOpen(view, gone), true);
+  press(view, cx, "space");
+  assert.equal(isOpen(view, gone), false);
+  press(view, cx, "space");
+  assert.equal(isOpen(view, gone), true);
+  range(view, cx, 7);
+  view.render(cx);
+  assert.equal(byId(view, gone.id), null);
+  later(cx);
+  const left = groupsOf(view).map((g) => g.id);
+  assert.equal(left.length, 2);
+  assert.equal(cx.handles.filter((h) => h.focused).length, 1);
+  assert.equal(focusedGroup(view), left[Math.min(at, left.length - 1)]);
+  const before = isOpen(view, { id: focusedGroup(view) });
+  press(view, cx, "enter");
+  assert.equal(isOpen(view, { id: focusedGroup(view) }), !before);
+  range(view, cx, 30);
+  view.render(cx);
+  later(cx);
+  assert.ok(byId(view, gone.id));
+  assert.equal(isOpen(view, gone), true);
+  assert.ok(call(byId(view, `${gone.id}-sum`), "track_focus"));
+  closeAll(view);
+  pick(view, cx, "limits");
 });

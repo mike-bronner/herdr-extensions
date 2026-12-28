@@ -22,13 +22,14 @@ const CLEAR = "#00000000";
 
 export const TABS = [
   { id: "limits", label: "Limits", body: limitsTab },
-  { id: "projects", label: "Projects", body: projectsTab, history: true },
+  { id: "projects", label: "Projects", body: projectsTab, history: true, groups: true },
   { id: "trends", label: "Trends", body: trendsTab, history: true, charts: true },
 ];
 
 let chosen = TABS[0].id;
 let span = 30;
 let metric = METRICS[0];
+const opened = new Set();
 
 const METRIC_LABELS = { cost: "Cost", tokens: "Tokens" };
 const rangeKey = (days) => `range-${days}`;
@@ -53,6 +54,7 @@ export class UsageWindow {
     this.focus = cx.focus_handle();
     this.handles = Object.fromEntries([...TABS.map((x) => x.id), ...RANGES.map(rangeKey), ...METRICS.map(metricKey)].map((k) => [k, cx.focus_handle()]));
     this.charts = new FocusPool(cx, CHARTS, this.focus);
+    this.groups = new FocusPool(cx, CHARTS, this.focus);
     this.handles.close = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     this.width = null;
@@ -172,7 +174,9 @@ export class UsageWindow {
     const focusedRange = this.tab().history ? RANGES.find((d) => this.handles[rangeKey(d)].is_focused()) : undefined;
     const focusedMetric = this.tab().charts ? METRICS.find((m) => this.handles[metricKey(m)].is_focused()) : undefined;
     const focusedChart = this.tab().charts ? this.charts.focused() : undefined;
+    const focusedGroup = this.tab().groups ? this.groups.focused() : undefined;
     if (k === "escape") this.close();
+    else if ((k === "enter" || k === "space") && focusedGroup) this.toggle(focusedGroup);
     else if ((k === "enter" || k === "space") && focusedMetric) this.pickMetric(focusedMetric);
     else if ((k === "left" || k === "right") && focusedMetric) this.stepMetric(k === "left" ? -1 : 1);
     else if ((k === "left" || k === "right" || k === "home" || k === "end") && focusedChart) this.moveDay(k);
@@ -261,6 +265,25 @@ export class UsageWindow {
     };
   }
 
+  toggle(id) {
+    if (!opened.delete(id)) opened.add(id);
+  }
+
+  fold(t, cx) {
+    return {
+      open: (id) => opened.has(id),
+      toggle: (id, cx) => {
+        this.toggle(id);
+        cx.notify();
+      },
+      track: (ids) => {
+        this.groups.sync(ids, checking() || this.closed ? null : cx);
+        return (id) => ({ handle: this.groups.get(id), index: CHART_AT + ids.indexOf(id) });
+      },
+      ring: (handle) => this.ring(t, handle),
+    };
+  }
+
   ask() {
     if (checking() || this.closed || !this.tab().history) return;
     const now = Date.now();
@@ -288,7 +311,7 @@ export class UsageWindow {
     const tab = this.tab();
     const list = machineList(machines());
     const v = gather(trusted(now), list, now, { due: (s) => alive(now) && isDue(s, now), aged: true });
-    const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) }, trend: this.trend(t, cx) });
+    const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) }, trend: this.trend(t, cx), fold: this.fold(t, cx) });
     const head = h_flex().id("usage-window-head").flex_none().h(52).px(16).items_center().border_b(1).border_color(t.border)
       .child(div().id("usage-window-title").flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).role("heading").child("Usage"))
       .child(this.tabs(t))

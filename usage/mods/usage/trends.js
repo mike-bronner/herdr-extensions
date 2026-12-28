@@ -2,12 +2,11 @@ import { div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { monthDay, weekday } from "./usage.js";
 import { summarize, trends, DAYS } from "./history.js";
-import { colorOf, usd, tokens, modelName, noticeText, noticeLine, emptyText } from "./projects.js";
-import { namesOf, UNKNOWN_ACCOUNT } from "./names.js";
-import { CLAUDE_LOGO, OPENAI_LOGO, OPENCODE_LOGO } from "./logos.js";
+import { colorOf, usd, tokens, modelName, noticeText, noticeLine, emptyText, accountHead } from "./projects.js";
+import { namesOf } from "./names.js";
+import { AGENT_LOGOS as LOGOS } from "./logos.js";
 
 export const METRICS = ["cost", "tokens"];
-const LOGOS = { claude: [CLAUDE_LOGO, 1], codex: [OPENAI_LOGO, 1], opencode: [OPENCODE_LOGO, 0.8] };
 const TALL = { total: 150, account: 100 };
 const AXIS = 44;
 const LABEL = 14;
@@ -221,14 +220,6 @@ function plot(t, id, data, shape, tall, trend) {
     .children(shape.parts.flatMap((p, k) => [...draw(`part${k}`, p.full, colorOf(t, p.slot)), ...draw(`part${k}-today`, p.today, colorOf(t, p.slot) + FADED)]))
     .children(draw("marks", shape.marks, t.muted))
     .children(draw("line", shape.line, t.foreground));
-}
-
-function accountHead(t, el, id, name, title) {
-  const { label, plan } = title;
-  return el.child(name.flex_none().child(title.name))
-    .when(!title.known, (el) => el.child(div().id(`${id}-unknown`).flex_none().text_size(12).text_color(t.muted).child(UNKNOWN_ACCOUNT)))
-    .child(div().id(`${id}-label`).flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).when(Boolean(label), (el) => el.child(label)))
-    .when(Boolean(plan), (el) => el.child(div().id(`${id}-plan`).flex_none().px(8).h(18).flex().items_center().rounded_full().bg(t.ansi5 + "26").text_size(10.5).font_semibold().text_color(t.ansi5).child(plan)));
 }
 
 function chartCard(t, chart, data, metric, trend, many, focus, title) {
