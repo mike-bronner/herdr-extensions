@@ -49,6 +49,7 @@ export function chatAgents({ panes, terminals, hosted, spaces }) {
       status,
       chat: true,
       pane: p.pane,
+      tab: p.tab,
       ...(names.get(p.tab) ?? { space_name: "", tab_name: "" }),
       title: text(host.report?.title) ?? text(p.name) ?? NAME,
       pane_name: text(p.name),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { badgeText, bannerKey, bannerText, compare, movedOn, needsYou, quote, readable, topLevelAgents } from "../mods/agent-alerts/watch.js";
+import { badgeText, bannerKey, bannerText, compare, firstWaiting, movedOn, needsYou, quote, readable, topLevelAgents } from "../mods/agent-alerts/watch.js";
 
 const agent = (address, status, more = {}) => ({
   address,
@@ -163,4 +163,34 @@ test("quoting survives the shell for any text", () => {
   for (const text of ["t1", "it's", `{"terminal":"t1"}`, "$(rm -rf ~) `x` ; | &", "'"]) {
     assert.equal(execFileSync("/bin/sh", ["-c", `printf %s ${quote(text)}`], { encoding: "utf8" }), text);
   }
+});
+
+const placed = (address, status, pane, tab) => agent(address, status, { pane, tab });
+const live = {
+  spaces: [{ id: "s1", tabs: [{ id: "a" }, { id: "b" }] }, { id: "s2", tabs: [{ id: "c" }] }],
+  panes: [{ pane: "p3" }, { pane: "p1" }, { pane: "p2" }, { pane: "p4" }],
+};
+
+test("the first waiting one follows the sidebar's published order, past entries that no longer wait or are gone", () => {
+  const agents = [placed("t1", "blocked", "p1", "a"), placed("t2", "working", "p2", "a"), placed("t3", "blocked", "p3", "c")];
+  assert.equal(firstWaiting(agents, [], ["gone", "p2", "p3", "p1"], live).address, "t3");
+});
+
+test("without a published order, or with none of it still waiting, the first waiting one is first by space, then tab, then pane", () => {
+  const agents = [placed("t3", "blocked", "p3", "c"), placed("t2", "blocked", "p2", "b"), placed("t4", "blocked", "p4", "a"), placed("t1", "blocked", "p1", "a")];
+  for (const shown of [undefined, null, "p3", {}, [], ["gone"]]) assert.equal(firstWaiting(agents, [], shown, live).address, "t1", String(shown));
+});
+
+test("a waiting one with no known place comes after the placed ones, in list order", () => {
+  const agents = [placed("t8", "blocked", "p8", "x"), placed("t9", "blocked", "p9", undefined), placed("t3", "blocked", "p3", "c")];
+  assert.equal(firstWaiting(agents, [], null, live).address, "t3");
+  assert.equal(firstWaiting(agents.slice(0, 2), [], null, live).address, "t8");
+  assert.equal(firstWaiting(agents.slice(0, 2), [], null, {}).address, "t8");
+});
+
+test("sub-agents and agents that do not wait are never the first waiting one, and with nothing waiting there is none", () => {
+  const agents = [placed("t1", "blocked", "p1", "a"), placed("t2", "blocked", "p2", "a")];
+  assert.equal(firstWaiting(agents, [{ address: "t1", parent: "t2" }], ["p1", "p2"], live).address, "t2");
+  assert.equal(firstWaiting([placed("t1", "working", "p1", "a")], [], ["p1"], live), null);
+  assert.equal(firstWaiting(undefined, undefined, undefined, undefined), null);
 });

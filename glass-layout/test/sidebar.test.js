@@ -11458,3 +11458,49 @@ test("a failing check with no name, read through the search and through the deta
   }
   assert.equal(placeIgnoring({ ...viaSearch(mine(7, { reviewRequests: ADA, statusCheckRollup: [RUN_CHECKS()] })), ...READY }, WEB_LIST), "waiting");
 });
+
+const NEEDS_YOU = "glass-sidebar.needs-you";
+
+test("the sidebar publishes the panes its Needs you cards show, in the order it shows them, a pull request card where an agent needs you first, so agent-alerts can show the first one", async () => {
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "blocked" } : p));
+  prs.feature = [open(412)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p7", "p1"]);
+});
+
+test("the published Needs you order follows the space order for agent cards, holds a waiting chat's pane, and changes only when the cards change", async () => {
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "blocked" } : p));
+  spread();
+  const { view } = await mount();
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p1", "p7"]);
+  const before = writes.filter((key) => key === NEEDS_YOU).length;
+  draw(view);
+  assert.equal(writes.filter((key) => key === NEEDS_YOU).length, before);
+  liveSpaces = [...liveSpaces.filter((s) => s.id === "sp7"), ...liveSpaces.filter((s) => s.id !== "sp7")];
+  withChat();
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p7", "p1", "c1"]);
+  livePanes = livePanes.map((p) => (p.status === "blocked" ? { ...p, status: "working" } : p));
+  liveTerminals = [chatHost({ status: "working" })];
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), []);
+});
+
+test("a folded Needs you section and the rail publish the same order, and the hover overlay publishes none", async () => {
+  store.set("glass-sidebar.folded", ["blocked"]);
+  spread();
+  const { view } = await mount();
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p1"]);
+  store.delete(NEEDS_YOU);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.deepEqual(store.get(NEEDS_YOU), ["p1"]);
+  store.delete(NEEDS_YOU);
+  writes = [];
+  draw((await mount("peek", { overlay: "o1" })).view);
+  assert.ok(!writes.includes(NEEDS_YOU));
+});

@@ -12,6 +12,30 @@ export const waiting = (agents, terminals) => topLevelAgents(agents, terminals).
 
 export const needsYou = (agents, terminals) => waiting(agents, terminals).length;
 
+export const SIDEBAR_ORDER = "glass-sidebar.needs-you";
+
+function placeOf({ panes, spaces } = {}) {
+  const tabs = new Map();
+  (Array.isArray(spaces) ? spaces : []).forEach((space, s) => (Array.isArray(space?.tabs) ? space.tabs : []).forEach((tab, t) => tabs.set(tab?.id, [s, t])));
+  const order = new Map((Array.isArray(panes) ? panes : []).map((p, i) => [p?.pane, i]));
+  return (agent) => [...(tabs.get(agent.tab) ?? [Infinity, Infinity]), order.get(agent.pane) ?? Infinity];
+}
+
+export function firstWaiting(agents, terminals, shown, live) {
+  const list = waiting(agents, terminals);
+  for (const pane of Array.isArray(shown) ? shown : []) {
+    const found = list.find((a) => a.pane === pane);
+    if (found) return found;
+  }
+  const rank = placeOf(live);
+  const order = (a, b) => {
+    const [x, y] = [rank(a), rank(b)];
+    const i = x.findIndex((n, k) => n !== y[k]);
+    return i === -1 ? 0 : x[i] < y[i] ? -1 : 1;
+  };
+  return [...list].sort(order)[0] ?? null;
+}
+
 export const badgeText = (count) => (count > 0 ? String(count) : null);
 
 export const focusOf = (agent) => (agent.chat ? ["pane.focus", { pane: agent.pane }] : ["agent.focus", { terminal: agent.address }]);

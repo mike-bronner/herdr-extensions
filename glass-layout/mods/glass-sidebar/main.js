@@ -43,6 +43,7 @@ const listed = (saved, userHome) => clonesOf(saved).map(c => ({ ...c, name: plai
   .sort((a, b) => a.name.localeCompare(b.name) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const USAGE_WINDOW = "usage.window";
+const NEEDS_YOU = "glass-sidebar.needs-you";
 const openUsage = () => { try { run(USAGE_WINDOW); } catch {} };
 const usageLabel = rings => ["Open usage", ...rings.map(ringLabel)].join(". ");
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
@@ -1049,6 +1050,8 @@ export default class GlassSidebar extends View {
   }
 
   order(data, folds = new Set()) {
+    const waiting = this.arranged(data, "all", null).sections.find(s => s.status === "blocked")?.cards.map(c => c.lead?.pane).filter(Boolean) ?? [];
+    if (!checking() && JSON.stringify(waiting) !== JSON.stringify(shared(NEEDS_YOU) ?? [])) setShared(NEEDS_YOU, waiting);
     const addresses = this.per(data, JSON.stringify(["order", [...folds]]), () => {
       const groups = [...this.arranged(data, "all", null).sections.map(s => [s.status, s.cards.flatMap(c => c.rows)]), ["others", data.cards.flatMap(c => c.rows)]];
       const shown = [...groups.filter(([key]) => !folds.has(key)), ...groups.filter(([key]) => folds.has(key))].flatMap(([, rows]) => rows);

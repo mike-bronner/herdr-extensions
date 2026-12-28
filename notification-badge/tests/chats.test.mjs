@@ -36,7 +36,7 @@ test("the badge drops when the chat no longer waits", () => {
 
 test("a chat row carries the host's address and status, the pane's place and the chat's title", () => {
   assert.deepEqual(chatAgents(world("blocked")), [{
-    address: "t9", status: "blocked", chat: true, pane: "p1", space_name: "web", tab_name: "Chat",
+    address: "t9", status: "blocked", chat: true, pane: "p1", tab: "tab-c", space_name: "web", tab_name: "Chat",
     title: "Fix the login", pane_name: null, program: { name: "Agent chat" },
   }]);
 });
