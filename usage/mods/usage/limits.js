@@ -71,16 +71,45 @@ function card(t, e) {
     .when(Boolean(figures), (el) => el.child(v_flex().id(`${id}-figures`).gap(10).opacity(stale ? 0.5 : 1).children(figureBlocks(t, a, id, figures, ctx.now))));
 }
 
+const LINE = 16;
+const meterHeight = (under) => LINE + 8 + under * (4 + LINE);
+
+function figuresHeight(a, figures) {
+  const c = figures.credits;
+  const p = c ? creditsParts(a, c) : null;
+  const credits = p ? [p.text ? LINE : meterHeight([p.detail, p.note].filter(Boolean).length)] : [];
+  const blocks = [...figures.limits.map(() => meterHeight(1)), ...credits];
+  return blocks.reduce((sum, h, i) => sum + h + (i ? 10 : 0), 0);
+}
+
+function heightOf(e) {
+  const { a, ctx } = e;
+  const top = 28 + 18 + 3 + LINE + (a.email || e.apps ? 3 + LINE : 0);
+  if (!known(a)) return top + 10 + LINE;
+  const figures = figuresOf(a);
+  const lines = [notice(a, ctx.next, ctx.now), !a.usage.ok && figures && a.kept?.at != null, ...e.others].filter(Boolean).length;
+  return top + lines * (10 + LINE) + (figures ? 10 + figuresHeight(a, figures) : 0);
+}
+
+function placed(accounts, columns) {
+  const cols = Array.from({ length: columns }, () => ({ height: 0, accounts: [] }));
+  for (const e of accounts) {
+    const col = cols.reduce((low, c) => (c.height < low.height ? c : low));
+    col.accounts.push(e);
+    col.height += heightOf(e) + 12;
+  }
+  return cols.map((c) => c.accounts);
+}
+
 export function limitsTab(t, { v, columns }) {
   const rows = [];
   if (v.notices.length) {
     rows.push(v_flex().id("win-notices").gap(4).children(v.notices.map((x) => line(t, `win-${x.id}:notice`, { tone: x.n.tone, text: v.many ? `${x.machine} · ${x.n.text}` : x.n.text }))));
   }
   if (!v.accounts.length && !v.notices.length) rows.push(div().id("win-empty").text_color(t.muted).child("No sign-ins found for any supported agent."));
-  for (let i = 0; i < v.accounts.length; i += columns) {
-    const cards = v.accounts.slice(i, i + columns).map((e) => card(t, e).flex_1());
-    while (cards.length < columns) cards.push(div().flex_1());
-    rows.push(h_flex().id(`win-row-${i / columns}`).flex_none().gap(12).items_start().children(cards));
+  if (v.accounts.length) {
+    rows.push(h_flex().id("win-cards").flex_none().gap(12).items_start()
+      .children(placed(v.accounts, columns).map((list, k) => v_flex().id(`win-col-${k}`).flex_1().min_w(0).gap(12).children(list.map((e) => card(t, e))))));
   }
   return rows;
 }

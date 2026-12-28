@@ -112,7 +112,9 @@ round close button, or a click beside it closes it. Its content scrolls.
   Trends in the middle, and the close button at the right. The window opens
   on the tab chosen last while Herdr runs.
 - **Limits:** a line for each machine that cannot be read, then one card per
-  account, two to a row, or one in a narrow window. A card has the account's
+  account in two columns of the same width, or in one column in a narrow
+  window. Each card goes into the column that is shortest so far, so a short
+  card leaves no empty space under it. A card has the account's
   logo, title and label, its plan in a pill, the machines it is on, its email
   address and the apps that use it. Then its reason when it failed, and each
   other machine's reason. Then one block per limit: its name and percent, a

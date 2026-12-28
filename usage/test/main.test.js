@@ -2295,20 +2295,192 @@ test("Limits shows one account found on several machines as one card naming each
   assert.deepEqual(flat(byId(view, "win-usage-local:a0-other0")), ["studio: Locked there."]);
 });
 
-test("Limits puts two cards in a row, and one in a narrow window", async () => {
+const columnsOf = (view) => byId(view, "win-cards").kids.map((col) => col.kids.map((c) => c.id));
+const short = (n) => claude({ folder: `/Users/m/.claude-${n}`, usage: { ok: true, limits: claude().usage.limits.slice(0, 2), credits: null } });
+const lone = () => codex({ usage: { ok: true, limitReached: false, limits: codex().usage.limits.slice(0, 1), credits: null } });
+
+test("Limits puts the cards in two columns, and one in a narrow window", async () => {
   replies[""] = answer([claude(), codex(), opencode()]);
   (await start()).view.render();
   const { view, cx } = openWin();
   pick(view, cx, "limits");
-  const rows = () => byId(view, "usage-window-rows").kids;
-  assert.deepEqual(rows().map((r) => r.kids.length), [2, 2]);
-  assert.equal(rows()[1].kids[1].id, null);
+  assert.equal(columnsOf(view).length, 2);
+  assert.equal(columnsOf(view).flat().length, 3);
   const before = cx.notified;
   call(view.render().node, "on_size_change")[1]({ width: 500, height: 400 }, cx);
   assert.equal(cx.notified, before + 1);
-  assert.deepEqual(rows().map((r) => r.kids.length), [1, 1, 1]);
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a1", "win-usage-local:a2"]]);
+  grows(byId(view, "win-col-0"));
   call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
   assert.equal(cx.notified, before + 1);
+});
+
+test("Limits places each card in the column that is shortest so far, so a short third card sits under the short first one", async () => {
+  replies[""] = answer([short(1), claude(), lone()]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a2"], ["win-usage-local:a1"]]);
+});
+
+test("Limits starts the columns left to right in account order, and puts a card under the tall one once the other column grows past it", async () => {
+  replies[""] = answer([claude(), short(1), short(2), short(3)]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a3"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+const grows = (col) => {
+  assert.ok(call(col, "flex_1"));
+  assert.deepEqual(call(col, "min_w"), ["min_w", 0]);
+  assert.deepEqual(col.calls.filter(([k]) => /^p[xytrbl]?$/.test(k)), []);
+};
+
+for (const [name, accounts] of [["one account", [claude()]], ["an odd number of accounts", [claude(), codex(), opencode()]], ["an even number of accounts", [claude(), codex()]]]) {
+  test(`Limits gives each of the two columns an equal share of the width with ${name}, so every card has the same width`, async () => {
+    replies[""] = answer(accounts);
+    (await start()).view.render();
+    const { view, cx } = openWin();
+    pick(view, cx, "limits");
+    const cols = byId(view, "win-cards").kids;
+    assert.equal(cols.length, 2);
+    for (const col of cols) grows(col);
+    for (const card of cols.flatMap((c) => c.kids)) assert.deepEqual(card.calls.filter(([k]) => k.startsWith("flex") || k === "w" || k === "w_full"), []);
+  });
+}
+
+test("Limits puts a third card under the second when the second is the short one", async () => {
+  replies[""] = answer([claude(), short(1), lone()]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+const third = (view) => columnsOf(view).findIndex((col) => col.includes("win-usage-local:a2"));
+
+test("Limits counts a reason line and a kept-figures line in a card's height, and keeps the placement as the reason's time moves on", async () => {
+  const { view: block, cx } = await start();
+  replies[""] = answer([short(1), short(2), lone()]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.equal(third(view), 0);
+  now += REFRESH_MS;
+  replies[""] = answer([
+    claude({ folder: "/Users/m/.claude-1", usage: { ok: false, error: "idle", message: "m", expiredAt: now - 3600_000 } }),
+    short(2),
+    lone(),
+  ]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.ok(byId(view, "win-usage-local:a0-notice"));
+  assert.ok(byId(view, "win-usage-local:a0-kept"));
+  const placed = columnsOf(view);
+  assert.equal(third(view), 1);
+  const idle = flat(byId(view, "win-usage-local:a0-notice"));
+  now += 24 * 3600_000;
+  assert.notDeepEqual(flat(byId(view, "win-usage-local:a0-notice")), idle);
+  assert.deepEqual(columnsOf(view), placed);
+});
+
+test("Limits counts another machine's reason line in a merged card's height", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([short(1), short(2), lone()]);
+  replies.studio = answer([claude({ name: ".claude-x", folder: "/x", email: short(1).email, usage: { ok: false, error: "keychain-locked", message: "Locked there." } })]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.ok(byId(view, "win-usage-local:a0-other0"));
+  assert.equal(third(view), 1);
+});
+
+const empty = (folder) => claude({ folder, usage: { ok: true, limits: [], credits: null } });
+const locked = (folder) => claude({ folder, plan: null, usage: { ok: false, error: "keychain-locked", message: "The keychain is locked." } });
+const gemini = (folder) => ({ agent: "gemini", name: "gemini", folder, label: "gem", email: `${folder.slice(1)}@example.com`, usage: { ok: true, limits: [], credits: null } });
+
+test("Limits counts the not-supported line of an agent the mod does not know in a card's height", async () => {
+  replies[""] = answer([locked("/a"), gemini("/g"), gemini("/h")]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.ok(byId(view, "win-usage-local:a0-notice"));
+  assert.equal(byId(view, "win-usage-local:a0-figures"), null);
+  assert.ok(byId(view, "win-usage-local:a1-notice"));
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a2"], ["win-usage-local:a1"]]);
+});
+
+test("Limits counts a reason line in a card's height when the card has no figures", async () => {
+  replies[""] = answer([locked("/a"), empty("/b"), gemini("/g")]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+test("Limits counts the gap above an empty figures box in a card's height", async () => {
+  replies[""] = answer([empty("/a"), opencode({ email: null, usage: { ok: false, error: "token-rejected", message: "Rejected." } }), gemini("/g")]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.ok(byId(view, "win-usage-local:a0-figures"));
+  assert.equal(byId(view, "win-usage-local:a1-who"), null);
+  assert.ok(byId(view, "win-usage-local:a1-notice"));
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+test("Limits counts the kept-figures line in a card's height", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([short(1), short(2), lone()]);
+  replies.studio = answer([claude({ name: ".claude-x", folder: "/x", email: short(2).email, usage: { ok: false, error: "keychain-locked", message: "Locked there." } })]);
+  const { view: block, cx } = await start();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.ok(byId(view, "win-usage-local:a1-other0"));
+  assert.equal(third(view), 0);
+  now += REFRESH_MS;
+  replies[""] = answer([claude({ folder: "/Users/m/.claude-1", usage: { ok: false, error: "idle", message: "m", expiredAt: now - 3600_000 } }), short(2), lone()]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.ok(byId(view, "win-usage-local:a0-notice"));
+  assert.ok(byId(view, "win-usage-local:a0-kept"));
+  assert.ok(byId(view, "win-usage-local:a1-other0"));
+  assert.equal(third(view), 1);
+});
+
+test("Limits counts a credits meter with its detail and note as taller than one credits line", async () => {
+  const credits = (folder, c) => claude({ folder, usage: { ok: true, limits: claude().usage.limits.slice(0, 2), credits: { ...claude().usage.credits, ...c } } });
+  replies[""] = answer([
+    credits("/a", { capped: true, usedPercent: 100, resetsAt: new Date(2026, 11, 20).toISOString() }),
+    credits("/b", { enabled: false, disabledReason: "out_of_credits" }),
+    lone(),
+  ]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.equal(flat(byId(view, "win-usage-local:a0-credits")).length, 4);
+  assert.equal(flat(byId(view, "win-usage-local:a1-credits")).length, 2);
+  assert.equal(third(view), 1);
+});
+
+test("Limits keeps the placement between redraws while the figures stay the same, with the notices above the cards", async () => {
+  replies[""] = answer([short(1), claude(), lone()]);
+  listed = [{ name: null, layout: "ready" }, { name: "down", layout: "unavailable" }];
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  const first = columnsOf(view);
+  now += 60_000;
+  assert.deepEqual(columnsOf(view), first);
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a2"], ["win-usage-local:a1"]]);
+  const rows = byId(view, "usage-window-rows").kids;
+  assert.deepEqual(rows.map((r) => r.id), ["win-notices", "win-cards"]);
 });
 
 test("the window follows the shared figures while it is open", async () => {
