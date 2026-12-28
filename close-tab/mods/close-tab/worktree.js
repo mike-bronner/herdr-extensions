@@ -160,13 +160,40 @@ export const unseen = (found, drawn) => [...marks(found)].some((mark) => !drawn.
 const machineOf = (address) => (address.includes("/") ? address.slice(0, address.lastIndexOf("/")) : null);
 const local = (id) => id?.slice(id.lastIndexOf("/") + 1);
 
-export function own(space, paneList, terminalList) {
+export const HOSTED = "agent-chat.hosted";
+const SESSION = "agent-chat.session";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SHELL = /^-?(?:(?:ba|z|da|k|tc|c|fi)?sh|nu)$/;
+
+function sessionOf(hosted, pane) {
+  const entry = hosted !== null && typeof hosted === "object" && !Array.isArray(hosted) && Object.hasOwn(hosted, pane) ? hosted[pane] : null;
+  return typeof entry?.session === "string" && UUID.test(entry.session) ? entry.session : null;
+}
+
+const chatsOf = (paneList, hosted, keep) => paneList.filter((p) => p.mod === "agent-chat" && keep(p)).map((p) => ({ pane: p, session: sessionOf(hosted, p.pane) })).filter((c) => c.session);
+
+const hostOf = (terminalList, session, machine) => terminalList.find((t) => t.state === "live" && t.labels?.[SESSION] === session && machineOf(t.address) === machine) ?? null;
+
+export function hosts(space, paneList, terminalList, hosted) {
+  const tabs = new Set(space.tabs.map((tab) => tab.id));
+  const machine = space.machine ?? null;
+  const elsewhere = new Set(chatsOf(paneList, hosted, (p) => !tabs.has(p.tab)).map((c) => c.session));
+  const found = new Map();
+  for (const { session } of chatsOf(paneList, hosted, (p) => tabs.has(p.tab))) {
+    const host = elsewhere.has(session) ? null : hostOf(terminalList, session, machine);
+    if (host) found.set(host.address, host);
+  }
+  return [...found.values()];
+}
+
+export function own(space, paneList, terminalList, hosted) {
   const tabs = new Set(space.tabs.map((tab) => tab.id));
   const mine = new Set(paneList.filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal));
   const machine = space.machine ?? null;
   for (const t of terminalList) {
     if (machineOf(t.address) === machine && t.labels?.["herdr.space"] === local(space.id)) mine.add(t.address);
   }
+  for (const host of hosts(space, paneList, terminalList, hosted)) mine.add(host.address);
   for (let grew = true; grew;) {
     grew = false;
     for (const t of terminalList) {
@@ -176,9 +203,37 @@ export function own(space, paneList, terminalList) {
   return mine;
 }
 
-export function users(top, space, spaceList, paneList, terminalList) {
+const base = (name) => (typeof name === "string" ? name.slice(name.lastIndexOf("/") + 1) : "");
+const shell = (t) => Number.isInteger(t.pid) && t.foreground?.pid === t.pid && SHELL.test(base(t.foreground.name)) && !(t.foreground.argv ?? []).includes("-c");
+
+export async function idle(top, machine, paneList, terminalList) {
+  const shown = new Set(paneList.map((p) => p.terminal).filter(Boolean));
+  const found = new Set();
+  for (const t of terminalList) {
+    if (t.state !== "live" || machineOf(t.address) !== (machine ?? null) || shown.has(t.address) || t.parent || t.labels?.["herdr.space"] || t.labels?.[SESSION]) continue;
+    if (!inside(t.cwd, top) || !inside(t.foreground?.cwd, top) || !shell(t)) continue;
+    const r = await exec("pgrep", ["-P", String(t.pid)], { on: machine ?? null, timeout: CHECK }).catch(() => null);
+    if (r?.code === 1 && !(r.stdout ?? "").trim()) found.add(t.address);
+  }
+  return found;
+}
+
+export function describe(t, spaceList = []) {
+  const label = t.labels ?? {};
+  const where = label.where ? ` from ${label.where}` : "";
+  const at = ` (${t.address})`;
+  if (label[SESSION]) return `a chat with no open pane${t.report?.title ? `, ${t.report.title},` : ""}${at}`;
+  const machine = machineOf(t.address);
+  const s = label["herdr.space"] && spaceList.find((x) => (x.machine ?? null) === machine && local(x.id) === label["herdr.space"]);
+  if (s) return `a terminal of space ${s.name}${at}`;
+  const name = t.program?.name || base(t.foreground?.name) || "";
+  if (shell(t)) return `a hidden ${name} shell with a program running in it${where}${at}`;
+  return `${name ? `a hidden terminal running ${name}` : "a hidden terminal"}${where}${at}`;
+}
+
+export function users(top, space, { spaces: spaceList, panes: paneList, terminals: terminalList, hosted = null, idle: quiet = new Set() }) {
   const machine = space.machine ?? null;
-  const mine = own(space, paneList, terminalList);
+  const mine = own(space, paneList, terminalList, hosted);
   const spaceOf = new Map(spaceList.flatMap((s) => s.tabs.map((tab) => [tab.id, s])));
   const others = spaceList.filter((s) => s.id !== space.id && (s.machine ?? null) === machine);
   const names = new Set(others.filter((s) => inside(s.folder, top)).map((s) => `space ${s.name}`));
@@ -189,12 +244,18 @@ export function users(top, space, spaceList, paneList, terminalList) {
     names.add(`space ${s.name}`);
     if (p.terminal) told.add(p.terminal);
   }
+  for (const { pane, session } of chatsOf(paneList, hosted, (p) => others.includes(spaceOf.get(p.tab)))) {
+    const host = hostOf(terminalList, session, machine);
+    if (!host || !inside(host.cwd, top)) continue;
+    names.add(`the chat in space ${spaceOf.get(pane.tab).name}`);
+    told.add(host.address);
+  }
   for (const t of terminalList) {
-    if (t.state === "live" && !mine.has(t.address) && !told.has(t.address) && machineOf(t.address) === machine && inside(t.cwd, top)) names.add(`terminal ${t.address}`);
+    if (t.state === "live" && !mine.has(t.address) && !told.has(t.address) && !quiet.has(t.address) && machineOf(t.address) === machine && inside(t.cwd, top)) names.add(describe(t, spaceList));
   }
   return [...names];
 }
 
-export function running(top, machine, terminalList) {
-  return terminalList.filter((t) => t.state === "live" && machineOf(t.address) === (machine ?? null) && inside(t.cwd, top)).map((t) => t.address);
+export function running(top, machine, terminalList, quiet = new Set()) {
+  return terminalList.filter((t) => t.state === "live" && !quiet.has(t.address) && machineOf(t.address) === (machine ?? null) && inside(t.cwd, top));
 }

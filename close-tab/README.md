@@ -50,7 +50,10 @@ worktree.
    - commits on no branch, in a detached worktree.
    - an ignored file or folder that no shown line covers. A new file in a
      folder already shown by count does not ask again.
-3. Closes the space and waits up to 10 seconds for its programs to stop.
+3. Checks again that each hidden shell it will end still runs nothing, and
+   stops with the shell named if one started a program. Then it closes the
+   space, ends the space's chat hosts and those idle hidden shells, and waits
+   up to 10 seconds for all of them to stop.
 4. Checks for new work again, and reads the status once more as the last step.
    It stops if anything new appeared.
 5. Runs `git worktree remove`. It adds `--force` only when the worktree holds
@@ -64,9 +67,34 @@ worktree.
 - A worktree that holds another worktree of the repository inside its folder,
   locked or not. The dialog names it.
 - A worktree that another space uses: a pane of it is in the folder, or the
-  space's own folder is. Any terminal outside the closing space that is in the
-  folder counts too. The dialog names them. The closing space's own
-  sub-agents do not count.
+  space's own folder is. A chat shown in another space whose host is in the
+  folder counts too. The dialog names them.
+- A worktree that any other live terminal is in, on the space's own machine.
+  The dialog names each one by what it runs, the space or chat it belongs to,
+  or where it came from, with its address. That covers:
+  - a hidden terminal that runs a program, or a hidden shell with a child
+    process.
+  - a hidden shell whose processes cannot be read. It counts as in use.
+  - a hidden terminal labelled with another space, or started by another
+    terminal.
+  - a chat host that no pane of the closing space shows, or that a pane in
+    another space shows too.
+
+## Chats and hidden shells
+
+These do not hold back the delete, and the delete ends them:
+
+- The host of each chat shown in the closing space. Agent-chat runs it in a
+  terminal with no pane, and closing the space leaves it running. The dialog
+  finds it through the shared `agent-chat.hosted` record.
+- A hidden shell in the worktree: a terminal with no pane, no space label and
+  no parent, whose own process is a shell, such as one agent-chat set aside
+  when a chat took over the terminal. It must sit idle with no child process.
+  The dialog asks `pgrep -P` on the space's machine.
+
+If a chat of the closing space is still working or waits for you, the dialog
+says so before you choose, because the delete ends it. Cancel and Close end
+nothing.
 - A worktree whose check fails with any git error. The dialog shows git's
   reason.
 
@@ -99,7 +127,7 @@ says the delete may not have finished.
 ## Tests
 
 The tests stub Herdr's modules and run real git in throwaway repositories under
-the system's temporary folder. They need Node.js and git.
+the system's temporary folder. They start a few `sleep` processes to stand in for hidden shells, and end them when they finish. They need Node.js, git and `pgrep`.
 
 ```sh
 npm test

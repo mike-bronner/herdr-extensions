@@ -1,7 +1,7 @@
 import { View, div, uniform_list } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, terminals, focused, checking, notify, home } from "herdr";
-import { checkout, git, groups, marks, own, place, risks, running, status, unseen, users } from "./worktree.js";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, focused, checking, notify, home, shared } from "herdr";
+import { HOSTED, checkout, describe, git, groups, hosts, idle, marks, own, place, risks, running, status, unseen, users } from "./worktree.js";
 
 const WAIT = 10_000;
 const LONG = 600_000;
@@ -32,6 +32,7 @@ export default class CloseTab extends View {
     this.stage = null;
     this.error = "";
     this.name = "";
+    this.idle = new Set();
     if (checking()) return;
     this.tab = props()?.tab ?? focused()?.tab ?? null;
     const space = this.space();
@@ -54,6 +55,7 @@ export default class CloseTab extends View {
       try {
         const found = await checkout(folder, this.machine);
         if (!found?.linked) return;
+        this.idle = await idle(found.top, this.machine, panes(), terminals());
         this.target = found;
         cx.notify();
         const risk = await risks(found.top, this.machine);
@@ -81,9 +83,19 @@ export default class CloseTab extends View {
     if (!t) return "";
     if (t.lock !== null) return t.lock ? `The worktree is locked: ${t.lock}` : "The worktree is locked.";
     if (t.nested?.length) return `Another worktree lies inside it: ${t.nested.map((p) => this.path(p)).join(", ")}.`;
-    const space = spaces().find((s) => s.id === this.spaceId);
-    const using = space ? users(t.top, space, spaces(), panes(), terminals()) : running(t.top, this.machine, terminals());
+    const using = this.using(t.top, this.idle);
     return using.length ? `The worktree is in use by ${using.join(", ")}.` : "";
+  }
+
+  using(top, quiet) {
+    const space = spaces().find((s) => s.id === this.spaceId);
+    if (space) return users(top, space, { spaces: spaces(), panes: panes(), terminals: terminals(), hosted: shared(HOSTED), idle: quiet });
+    return running(top, this.machine, terminals(), quiet).map((t) => describe(t, spaces()));
+  }
+
+  busyChats() {
+    const space = spaces().find((s) => s.id === this.spaceId);
+    return space ? hosts(space, panes(), terminals(), shared(HOSTED)).filter((h) => h.status === "working" || h.status === "blocked") : [];
   }
 
   choices() {
@@ -132,27 +144,31 @@ export default class CloseTab extends View {
     if (!c.linked) return `${this.path(where)} is the repository's main checkout, so it stays.`;
     if (c.lock !== null) return c.lock ? `The worktree is locked, so it stays: ${c.lock}` : "The worktree is locked, so it stays.";
     if (c.nested.length) return `The worktree stays, because another worktree lies inside it: ${c.nested.map((p) => this.path(p)).join(", ")}.`;
-    let space = spaces().find((s) => s.id === this.spaceId);
-    const using = space ? users(where, space, spaces(), panes(), terminals()) : running(where, on, terminals());
+    const quiet = await idle(where, on, panes(), terminals());
+    const using = this.using(where, quiet);
     if (using.length) return `The worktree stays, because ${using.join(", ")} uses it.`;
     let found = await risks(where, on);
     if (unseen(found, this.drawn)) {
       this.found = found;
       return "The work above would be lost, so nothing was deleted yet. Choose Close and delete again to lose it.";
     }
-    space = spaces().find((s) => s.id === this.spaceId);
-    if (space) {
-      const mine = own(space, panes(), terminals());
-      this.stage = "closing";
-      run("space.close", { id: space.id, confirmed: true });
-      const deadline = Date.now() + WAIT;
-      while (terminals().some((t) => t.state === "live" && mine.has(t.address))) {
-        if (Date.now() >= deadline) return "The space's programs have not stopped, so the worktree stays. Choose Close and delete again to retry.";
-        await cx.sleep(50);
-      }
+    const still = await idle(where, on, panes(), terminals());
+    const started = terminals().filter((t) => t.state === "live" && quiet.has(t.address) && !still.has(t.address));
+    if (started.length) return `The worktree stays, because ${started.map((t) => describe(t, spaces())).join(", ")} started a program.`;
+    const space = spaces().find((s) => s.id === this.spaceId);
+    const chats = space ? hosts(space, panes(), terminals(), shared(HOSTED)).map((h) => h.address) : [];
+    const ends = [...chats, ...[...still].filter((a) => quiet.has(a))];
+    const mine = new Set([...(space ? own(space, panes(), terminals(), shared(HOSTED)) : []), ...ends]);
+    this.stage = "closing";
+    if (space) run("space.close", { id: space.id, confirmed: true });
+    for (const terminal of ends) run("terminal.kill", { terminal });
+    const deadline = Date.now() + WAIT;
+    while (terminals().some((t) => t.state === "live" && mine.has(t.address))) {
+      if (Date.now() >= deadline) return "The space's programs have not stopped, so the worktree stays. Choose Close and delete again to retry.";
+      await cx.sleep(50);
     }
     const left = running(where, on, terminals());
-    if (left.length) return `The worktree stays, because terminal ${left.join(", ")} still runs in it.`;
+    if (left.length) return `The worktree stays, because ${left.map((t) => describe(t, spaces())).join(", ")} still runs in it.`;
     found = await risks(where, on);
     if (unseen(found, this.drawn)) {
       this.found = found;
@@ -201,6 +217,7 @@ export default class CloseTab extends View {
     const list = this.choices();
     if (!list.includes(this.at)) this.at = list.includes("close") ? "close" : "cancel";
     const reason = this.target && !this.busy ? this.blocked() : "";
+    const chats = this.target && !this.busy && !reason ? this.busyChats() : [];
     if (this.target && this.found && this.shown !== this.found) {
       this.shown = this.found;
       this.lose = losses(this.found);
@@ -235,6 +252,7 @@ export default class CloseTab extends View {
       .when(Boolean(this.target), (el) => el.child(div().text_color(t.muted).child(`Close and delete also deletes the worktree ${this.path(this.target.top)}. ${this.target.branch ? `The branch ${this.target.branch} and its commits stay.` : "No branch is checked out there."}`)))
       .when(lose.length > 0, (el) => el.child(scroll("losses", t.blocked, "Deleting the worktree loses:", lose)))
       .when(ignored.length > 0, (el) => el.child(scroll("ignored", t.muted, "Ignored files that go with it:", ignored)))
+      .when(chats.length > 0, (el) => el.child(div().text_color(t.blocked).child(`${chats.length === 1 ? "The chat in this space is" : `${chats.length} chats in this space are`} still working or waiting for you. Close and delete ends ${chats.length === 1 ? "it" : "them"}.`)))
       .when(Boolean(reason), (el) => el.child(div().text_color(t.blocked).child(reason)))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .when(this.busy, (el) => el.child(h_flex().gap(6).text_color(t.muted).child(div().frames(SPINNER, 90)).child("Deleting the worktree…")))
