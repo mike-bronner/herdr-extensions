@@ -160,8 +160,11 @@ round close button, or a click beside it closes it. Its content scrolls.
     use in the range, most expensive first, two to a row, or one to a row
     in a narrow window. Each account chart is named as its Limits card is,
     by its title, label and plan, so two accounts of one provider stay
-    apart. Use in an agent folder that no signed-in account owns, such as
-    OpenCode's, has a chart named by its app and folder, with the machine
+    apart. When two accounts would still read the same, such as two seats
+    in one organization on one plan, each also shows its email, as its
+    Limits card does. Use in an agent folder that no signed-in account
+    owns, such as OpenCode's, has a chart named by its app, "no known
+    account" and its folder, with the machine
     first when Herdr lists more than one. The account charts add up to the
     total. Each chart has its total and its own value scale.
   - One bar per local day, split by model, with each model in the color it

@@ -118,3 +118,14 @@ test("a keyboard moved elsewhere before the timer runs stays where it went", () 
   assert.equal(fallback.focused, false);
   assert.equal(p.focused(), undefined);
 });
+
+test("when the target chart goes too before the timer runs, the keyboard goes to the chart now in its place", () => {
+  const { cx, fallback, pool: p } = pool(4);
+  p.sync(["total", "a", "b", "c"], cx);
+  p.get("a").focus();
+  p.sync(["total", "b", "c"], cx);
+  p.sync(["total", "c"], cx);
+  cx.run();
+  assert.equal(p.focused(), "c");
+  assert.equal(fallback.focused, false);
+});

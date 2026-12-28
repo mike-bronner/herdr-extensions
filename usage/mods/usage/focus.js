@@ -5,6 +5,7 @@ export class FocusPool {
     this.parked = [];
     this.order = [];
     this.target = null;
+    this.at = 0;
     this.waiting = false;
     this.fallback = fallback;
   }
@@ -24,10 +25,14 @@ export class FocusPool {
       if (keep.has(id)) continue;
       this.held.delete(id);
       if (h.is_focused()) {
-        const at = Math.max(0, this.order.indexOf(id));
-        this.target = ids[Math.min(at, ids.length - 1)] ?? null;
+        this.at = Math.max(0, this.order.indexOf(id));
+        this.target = null;
         this.parked.push(h);
       } else this.free.push(h);
+    }
+    if (this.parked.length && !keep.has(this.target)) {
+      if (this.target !== null) this.at = Math.max(0, this.order.indexOf(this.target));
+      this.target = ids[Math.min(this.at, ids.length - 1)] ?? null;
     }
     this.order = ids;
     for (const id of ids) if (!this.held.has(id) && this.free.length) this.held.set(id, this.free.shift());

@@ -3,6 +3,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { monthDay, weekday } from "./usage.js";
 import { summarize, trends, DAYS } from "./history.js";
 import { colorOf, usd, tokens, modelName, noticeText, noticeLine, emptyText } from "./projects.js";
+import { namesOf, UNKNOWN_ACCOUNT } from "./names.js";
 import { CLAUDE_LOGO, OPENAI_LOGO, OPENCODE_LOGO } from "./logos.js";
 
 export const METRICS = ["cost", "tokens"];
@@ -23,12 +24,6 @@ const dateOf = (day) => {
 };
 const short = (day) => monthDay(dateOf(day));
 const pct = (n) => `${Number(n.toFixed(3))}%`;
-const placeOf = (account, many) => [account.signedIn || !many ? null : account.machine ?? "This computer", account.label].filter(Boolean).join(" · ") || null;
-const nameOf = (chart, many) => {
-  const a = chart.account;
-  if (!a) return "All providers";
-  return [a.name, a.plan, placeOf(a, many), a.signedIn ? null : "no known account"].filter(Boolean).join(", ");
-};
 
 export function scale(max) {
   if (!(max > 0)) return { top: 1, ticks: [1, 0] };
@@ -197,9 +192,9 @@ function legend(t, id, chart, data, metric, at) {
     }));
 }
 
-function spokenChart(chart, data, metric, at, shape, many) {
+function spokenChart(chart, data, metric, at, shape, many, title) {
   const step = shape.ticks[0] - shape.ticks[1];
-  const parts = [`${nameOf(chart, many)}: ${said(metric, totalFigure(chart))} in the last ${data.days.length} days. The scale runs from ${axisText(metric, 0, step)} to ${axisText(metric, shape.top, step)}.`, ...notesOf(chart, data, many)];
+  const parts = [`${title?.spoken ?? "All providers"}: ${said(metric, totalFigure(chart))} in the last ${data.days.length} days. The scale runs from ${axisText(metric, 0, step)} to ${axisText(metric, shape.top, step)}.`, ...notesOf(chart, data, many)];
   if (at !== null) {
     const models = chart.models.map((m) => `${modelName(m.agent, m.model)} ${modelFigure(chart, data, metric, at, m, true)}`);
     parts.push(`${dayText(chart, data, at, metric)}. ${models.join(", ")}.`);
@@ -228,14 +223,15 @@ function plot(t, id, data, shape, tall, trend) {
     .children(draw("line", shape.line, t.foreground));
 }
 
-function accountHead(t, el, id, name, a, many) {
-  const label = placeOf(a, many);
-  return el.child(name.flex_none().child(a.name))
+function accountHead(t, el, id, name, title) {
+  const { label, plan } = title;
+  return el.child(name.flex_none().child(title.name))
+    .when(!title.known, (el) => el.child(div().id(`${id}-unknown`).flex_none().text_size(12).text_color(t.muted).child(UNKNOWN_ACCOUNT)))
     .child(div().id(`${id}-label`).flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).when(Boolean(label), (el) => el.child(label)))
-    .when(Boolean(a.plan), (el) => el.child(div().id(`${id}-plan`).flex_none().px(8).h(18).flex().items_center().rounded_full().bg(t.ansi5 + "26").text_size(10.5).font_semibold().text_color(t.ansi5).child(a.plan)));
+    .when(Boolean(plan), (el) => el.child(div().id(`${id}-plan`).flex_none().px(8).h(18).flex().items_center().rounded_full().bg(t.ansi5 + "26").text_size(10.5).font_semibold().text_color(t.ansi5).child(plan)));
 }
 
-function chartCard(t, chart, data, metric, trend, many, focus) {
+function chartCard(t, chart, data, metric, trend, many, focus, title) {
   const id = `trend-${chart.id}`;
   const tall = chart.agent === null ? TALL.total : TALL.account;
   const shape = shapes(data, chart, metric);
@@ -243,12 +239,11 @@ function chartCard(t, chart, data, metric, trend, many, focus) {
   const at = trend.day;
   const n = data.days.length;
   const logo = LOGOS[chart.agent];
-  const a = chart.account;
   const name = div().id(`${id}-name`).font_semibold().text_color(t.foreground);
   const head = h_flex().id(`${id}-head`).gap(6).items_center()
     .when(Boolean(logo), (el) => el.child(svg(logo[0]).flex_none().w(13 * logo[1]).h(13).text_color(t.foreground)))
-    .when(!a, (el) => el.child(name.flex_1().min_w(0).truncate().child(nameOf(chart, many))))
-    .when(Boolean(a), (el) => accountHead(t, el, id, name, a, many))
+    .when(!title, (el) => el.child(name.flex_1().min_w(0).truncate().child("All providers")))
+    .when(Boolean(title), (el) => accountHead(t, el, id, name, title))
     .child(div().id(`${id}-total`).flex_none().font_semibold().text_color(t.foreground).child(metric === "tokens" ? `${tokens(chart.tokens)} tokens` : chart.unpriced && chart.cost === 0 ? "No price" : amount("cost", totalFigure(chart))));
   const axis = v_flex().id(`${id}-axis`).flex_none().w(AXIS).h(tall + LABEL).pr(6).justify_between().text_size(10.5).text_color(t.muted)
     .children(shape.ticks.map((v, k) => div().id(`${id}-tick${k}`).h(LABEL).text_right().child(axisText(metric, v, step))));
@@ -259,7 +254,7 @@ function chartCard(t, chart, data, metric, trend, many, focus) {
     .child(at === null ? `Last ${n} days` : dayText(chart, data, at, metric));
   return v_flex().id(id).flex_1().min_w(0).px(14).py(10).gap(6).rounded(10).border(1).border_color(trend.ring(focus.handle)).bg(t.foreground + "0a")
     .when(Boolean(focus.handle), (el) => el.track_focus(focus.handle).tab_index(focus.index))
-    .role("group").accessibility_label(spokenChart(chart, data, metric, at, shape, many))
+    .role("group").accessibility_label(spokenChart(chart, data, metric, at, shape, many, title))
     .child(head)
     .child(h_flex().id(`${id}-body`).items_start().child(axis).child(plot(t, id, data, shape, tall, trend)))
     .child(dates)
@@ -294,7 +289,8 @@ export function trendsTab(t, { v, list, range, trend, now, columns }) {
   const total = data.charts.find((c) => c.agent === null);
   const accounts = total ? data.accounts : [];
   const focusOf = trend.track(total ? [total.id, ...accounts.map((c) => c.id)] : []);
-  const card = (c) => chartCard(t, c, data, trend.metric, shown, many, focusOf(c.id));
+  const names = namesOf(accounts, v.accounts, many);
+  const card = (c) => chartCard(t, c, data, trend.metric, shown, many, focusOf(c.id), names.get(c.id) ?? null);
   if (total) rows.push(card(total));
   if (accounts.length) rows.push(grid(accounts, card, columns));
   if (data.charts.length) rows.push(div().id("trend-note").text_size(11.5).text_color(t.muted).child(range.days === DAYS ? `${NOTE} ${READ}` : NOTE));

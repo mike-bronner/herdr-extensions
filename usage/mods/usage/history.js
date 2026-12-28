@@ -320,13 +320,18 @@ const byCost = (a, b) => b.cost - a.cost || a.unpriced - b.unpriced || (a.key < 
 const plain = (path) => path.replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
 const tilde = (path) => path.replace(/^(\/(Users|home)\/[^/]+|\/root)(?=\/|$)/, "~");
 
+export const ownerIdOf = (a) => {
+  const ref = accountKey(a);
+  return ref ? `account-${hashOf(ref)}` : null;
+};
+
 function ownersOf(accounts) {
   const owners = new Map();
   for (const e of accounts ?? []) {
-    const ref = accountKey(e.a);
-    if (!ref) continue;
+    const id = ownerIdOf(e.a);
+    if (!id) continue;
     const plan = e.a.plan ?? e.a.kept?.plan ?? null;
-    const owner = { id: `account-${hashOf(ref)}`, agent: e.a.agent, machines: new Set((e.folders ?? []).map((f) => f.key)), account: { name: accountName(e.a), label: ownLabel(e.a, plan), plan, signedIn: true, machine: null } };
+    const owner = { id, agent: e.a.agent, machines: new Set((e.folders ?? []).map((f) => f.key)), account: { name: accountName(e.a), label: ownLabel(e.a, plan), plan, signedIn: true, machine: null } };
     for (const f of e.folders ?? []) owners.set(`${f.key}\n${f.agent}\n${plain(f.folder)}`, owner);
   }
   return owners;

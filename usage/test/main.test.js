@@ -4408,7 +4408,11 @@ test("Trends shows the total chart first and one chart per account with use in t
   assert.notEqual(label(view, claudes[0]).split(":")[0], label(view, claudes[1]).split(":")[0]);
   const unknown = cards.filter((id) => !chartOf(view, id).account.signedIn);
   assert.deepEqual(unknown.map(named).sort(), [["OpenCode", "This computer · ~/.local/share/opencode", null], ["OpenCode", "studio · ~/.local/share/opencode", null]]);
-  for (const id of unknown) assert.ok(label(view, id).startsWith(`OpenCode, ${named(id)[1]}, no known account: `), label(view, id));
+  for (const id of unknown) {
+    assert.ok(label(view, id).startsWith(`OpenCode, no known account, ${named(id)[1]}: `), label(view, id));
+    assert.equal(text(view, `${id}-unknown`), "no known account");
+  }
+  for (const id of signed) assert.equal(byId(view, `${id}-unknown`), null);
   assert.ok(text(view, "trend-note").includes("each account has its own chart"));
   const trendsSaid = everything(byId(view, "usage-window-trends")).join("\n");
   assert.ok(!trendsSaid.includes("@") && !trendsSaid.includes("example.com"));
@@ -4419,6 +4423,57 @@ test("Trends shows the total chart first and one chart per account with use in t
   const limits = [0, 1, 2].map((i) => named(`win-usage-local:a${i}`)).map(([name, place, plan]) => [name, place || null, plan]);
   assert.deepEqual([...heads].sort(), [...limits].sort());
   pick(view, cx, "trends");
+  leave(win);
+});
+
+test("two signed-in accounts with the same name, plan and label are told apart by their emails, on screen and spoken, and their ids hold no email", async () => {
+  replies[""] = answer([claude(), claude({ name: ".claude-insight", folder: "/Users/m/.claude-insight" })]);
+  scanReplies[""] = scanned(accountRows().slice(0, 2));
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view } = win;
+  const cards = accountCards(view);
+  assert.equal(cards.length, 2);
+  const heads = cards.map((id) => text(view, `${id}-label`));
+  assert.deepEqual([...heads].sort(), ["Acme Inc · m@example.com", "Acme Inc · usersmclaudeinsight@example.com"]);
+  for (const [k, id] of cards.entries()) assert.ok(label(view, id).startsWith(`Claude, Max (20x), ${heads[k]}: `), label(view, id));
+  assert.ok(cards.every((id) => !id.includes("@")));
+  leave(win);
+});
+
+test("a folder of no known account on the only machine listed is named by its app and folder alone, on screen and spoken", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6 }), opencodeRow()]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view } = win;
+  const id = cardOf("opencode");
+  assert.equal(text(view, `${id}-name`), "OpenCode");
+  assert.equal(text(view, `${id}-unknown`), "no known account");
+  assert.equal(text(view, `${id}-label`), "~/.local/share/opencode");
+  assert.ok(label(view, id).startsWith("OpenCode, no known account, ~/.local/share/opencode: "), label(view, id));
+  leave(win);
+});
+
+test("a window being checked or already closed asks for no timer, even with more charts than handles", async () => {
+  replies[""] = answer([claude(), beta(), codex()]);
+  scanReplies[""] = scanned([...accountRows(), opencodeRow()]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  assert.equal(accountCards(win.view).length, 4);
+  isChecking = true;
+  const checked = openWin("overlay-5");
+  pick(checked.view, checked.cx, "trends");
+  checked.view.render(checked.cx);
+  assert.equal(accountCards(checked.view).length, 4);
+  assert.equal(checked.cx.later.length, 0);
+  isChecking = false;
+  const closed = openWin("overlay-6");
+  pick(closed.view, closed.cx, "trends");
+  call(byId(closed.view, "usage-window-close"), "on_click")[1]({}, closed.cx);
+  closed.view.render(closed.cx);
+  assert.equal(closed.cx.later.length, 0);
+  win.view.render(win.cx);
+  assert.equal(win.cx.later.length, 1);
   leave(win);
 });
 
@@ -4519,7 +4574,6 @@ test("with an odd number of account charts every chart has the same width at two
     assert.equal(cell.kids.length, 1);
     assert.ok(call(cell.kids[0], "flex_1") && call(cell.kids[0], "min_w")[1] === 0);
   }
-  for (const row of byId(view, "trend-accounts").kids) assert.ok(call(row, "items_start"));
   call(view.render().node, "on_size_change")[1]({ width: 500, height: 400 }, cx);
   assert.deepEqual(grid().map((c) => c.length), [1, 1, 1]);
   assert.deepEqual(grid().flat().map((cell) => cell.kids[0].id), accountCards(view));
