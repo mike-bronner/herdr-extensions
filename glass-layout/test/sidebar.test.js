@@ -11505,7 +11505,8 @@ test("GitHub's review decision travels from the branch read through the saved co
 const pusher = (state, can = true) => ({ state, authorCanPushToRepository: can });
 const prRule = (n) => ({ type: "PULL_REQUEST", parameters: { requiredApprovingReviewCount: n } });
 const CLASSIC = (n) => ({ requiresApprovingReviews: true, requiredApprovingReviewCount: n });
-const gate = ({ classic = null, rules = [], pushers = [], total } = {}) => ({ baseRef: { branchProtectionRule: classic, rules: { totalCount: total ?? rules.length, nodes: rules } }, pushers: whole(pushers) });
+const gate = ({ classic = null, update = null, rules = [], pushers = [], total, pushersTotal } = {}) => ({ baseRef: { branchProtectionRule: classic, refUpdateRule: update === null ? null : { requiredApprovingReviewCount: update }, rules: { totalCount: total ?? rules.length, nodes: rules } },
+  pushers: { totalCount: pushersTotal ?? pushers.length, nodes: pushers } });
 const RICK = review("rickdubiel", "APPROVED");
 const RULES_22626 = [...Array.from({ length: 12 }, (_, i) => ({ type: i % 2 ? "DELETION" : "REQUIRED_STATUS_CHECKS", parameters: null })), prRule(2), prRule(2)];
 const ASKED_TWO = [{ __typename: "User", login: "ada" }, { __typename: "User", login: "bob" }];
@@ -11530,6 +11531,13 @@ test("with no review decision, an approval reads as approved only once approvals
       ["rules 1 and 3, three approvals", { rules: [prRule(1), prRule(3)], pushers: [A, A, A] }, "approved"],
       ["classic 3 above rule 1, two approvals", { classic: CLASSIC(3), rules: [prRule(1)], pushers: [A, A] }, null],
       ["classic 3 above rule 1, three approvals", { classic: CLASSIC(3), rules: [prRule(1)], pushers: [A, A, A] }, "approved"],
+      ["classic 1 below rule 2, one approval", { classic: CLASSIC(1), rules: [prRule(2)], pushers: [A] }, null],
+      ["classic 1 below rule 2, two approvals", { classic: CLASSIC(1), rules: [prRule(2)], pushers: [A, A] }, "approved"],
+      ["cli/cli shape: classic not readable, update rule 1, no approval that counts", { update: 1, pushers: [pusher("APPROVED", false)] }, null],
+      ["cli/cli shape: classic not readable, update rule 1, one approval that counts", { update: 1, pushers: [A] }, "approved"],
+      ["update rule 3 above classic 1 and rule 2, two approvals", { classic: CLASSIC(1), update: 3, rules: [prRule(2)], pushers: [A, A] }, null],
+      ["admin shape: classic 2, update rule 0, two rules of 2, one approval", { classic: CLASSIC(2), update: 0, rules: RULES_22626, pushers: [A] }, null],
+      ["admin shape: classic 2, update rule 0, two rules of 2, two approvals", { classic: CLASSIC(2), update: 0, rules: RULES_22626, pushers: [A, A] }, "approved"],
       ["one approver cannot push", { classic: CLASSIC(2), pushers: [A, pusher("APPROVED", false)] }, null],
       ["push right not given", { classic: CLASSIC(2), pushers: [A, pusher("APPROVED", null)] }, null],
       ["a request for changes does not count", { classic: CLASSIC(2), pushers: [A, pusher("CHANGES_REQUESTED")] }, null],
@@ -11546,6 +11554,9 @@ test("with no review decision and GitHub showing no approval requirement, an app
     assert.equal(reviewOf({ pushers: [pusher("APPROVED", false)] }).review, "approved", `${route} an approver who cannot push`);
     assert.equal(reviewOf({ classic: { requiresApprovingReviews: false, requiredApprovingReviewCount: 3 }, rules: [{ type: "DELETION", parameters: null }] }).review, "approved", `${route} classic asks no review`);
     assert.equal(reviewOf({ rules: [prRule(0)] }).review, "approved", `${route} rule asks none`);
+    assert.equal(reviewOf({ update: 0 }).review, "approved", `${route} update rule asks none`);
+    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK], ...gate(), baseRef: { ...gate().baseRef, refUpdateRule: { requiredApprovingReviewCount: null } } }).review, "approved", `${route} update rule with no count`);
+    assert.equal(reviewOf({ pushers: [pusher("APPROVED", false)], pushersTotal: 21 }).review, "approved", `${route} no requirement, approver list cut short`);
     assert.equal(reviewOf({}, [review("ada", "COMMENTED")]).review, null, `${route} only a comment`);
   }
 });
@@ -11557,8 +11568,11 @@ test("with no review decision, an approval does not read as approved while the r
     const cases = [
       ["no base branch asked", {}],
       ["base branch null", { baseRef: null, pushers: whole([A]) }],
-      ["rules not read", { baseRef: { branchProtectionRule: null }, pushers: whole([A]) }],
-      ["classic rule not read", { baseRef: { rules: whole([]) }, pushers: whole([A]) }],
+      ["rules not read", { baseRef: { branchProtectionRule: null, refUpdateRule: null }, pushers: whole([A]) }],
+      ["classic rule not read", { baseRef: { refUpdateRule: null, rules: whole([]) }, pushers: whole([A]) }],
+      ["update rule not read", { baseRef: { branchProtectionRule: null, rules: whole([]) }, pushers: whole([A]) }],
+      ["update rule of the wrong shape", { baseRef: { branchProtectionRule: null, refUpdateRule: "1", rules: whole([]) }, pushers: whole([A]) }],
+      ["update rule's count of the wrong type", gate({ update: "1", pushers: [A] })],
       ["rules cut short", gate({ rules: RULES_22626.slice(0, 13), total: 14, pushers: [A] })],
       ["a rule of the wrong shape", gate({ rules: [null], pushers: [A] })],
       ["a rule's count missing", gate({ rules: [{ type: "PULL_REQUEST", parameters: {} }], pushers: [A] })],
@@ -11632,7 +11646,7 @@ test("Mike's checked-out pull request shaped like #22626 sits under Waiting on o
 test("an error on the base branch's requirement or on who can push leaves the approval unsettled and every other fact of the search, a further page and the details answer as read", () => {
   const met = (n) => mine(n, { reviewDecision: null, latestOpinionatedReviews: [RICK], reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")], ...gate({ classic: CLASSIC(1), pushers: [A] }) });
   const facts = (pr) => [pr.reviewers, pr.checks, pr.wholeReviews, pr.namedRequests];
-  for (const path of [["baseRef", "rules"], ["baseRef"], ["pushers", "nodes", 0, "authorCanPushToRepository"]]) {
+  for (const path of [["baseRef", "rules"], ["baseRef", "refUpdateRule"], ["baseRef"], ["pushers", "nodes", 0, "authorCanPushToRepository"]]) {
     const good = answer({ mine: { issueCount: 2, nodes: [met(7), met(8)] } }), clean = readSearch(good);
     const read = readSearch(JSON.stringify({ ...JSON.parse(good), errors: [{ message: "no", path: ["mine", "nodes", 0, ...path] }] }));
     assert.deepEqual([clean.mine[0].enough, clean.mine[0].review], [true, "approved"], path.join("."));
@@ -11647,12 +11661,98 @@ test("an error on the base branch's requirement or on who can push leaves the ap
     assert.deepEqual({ ...broken[urlOf(7)], facts: facts(broken[urlOf(7)].facts) }, { ...plain[urlOf(7)], facts: facts(plain[urlOf(7)].facts) }, path.join("."));
   }
   assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "nodes", 0, "latestOpinionatedReviews"] }] })));
+  const both = [{ path: ["mine", "nodes", 0, "baseRef"] }, { path: ["mine", "nodes", 0, "commits"] }];
+  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: both })));
+  assert.throws(() => readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [met(7)], pageInfo: { hasNextPage: false } } }, errors: [{ path: ["page", "nodes", 0, "pushers"] }, { path: ["page", "nodes", 0, "commits"] }] }), "mike"));
+  const across = readSearch(JSON.stringify({ ...JSON.parse(answer({ mine: { issueCount: 1, nodes: [met(7)] }, review: { issueCount: 1, nodes: [{ ...met(31), url: urlOf(31), author: { login: "sam" } }] } })), errors: [{ path: ["mine", "nodes", 0, "baseRef"] }] }));
+  assert.deepEqual([across.mine[0].enough, across.review[0].enough], [null, true]);
   assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "baseRef"] }] })));
+});
+
+test("for a pull request from the branch read, the details facts decide the approval requirement whatever a search read of the same pull request said", () => {
+  const local = { ...readPull(JSON.stringify([open(7, { reviewDecision: "" })]), "feature"), updated: NOW };
+  const facts = (enough) => ({ reviewers: [{ name: "rickdubiel", state: "approved" }, { name: "ada", state: "waiting" }], checks: "passing", wholeReviews: true, namedRequests: true, enough, updated: NOW, oid: "c0ffee" });
+  const unknown = withFacts({ ...local, enough: true, review: "approved" }, facts(null));
+  assert.deepEqual([unknown.enough, unknown.review], [null, null]);
+  const known = withFacts({ ...local, enough: false, review: null }, facts(true));
+  assert.deepEqual([known.enough, known.review], [true, "approved"]);
+});
+
+const metNode = (n, extra = {}) => mine(n, { reviewDecision: null, latestOpinionatedReviews: [RICK], ...gate({ classic: CLASSIC(1), pushers: [A] }), ...extra });
+const ghRefuses = (errorsFor) => ((real) => async (command, args, options) => {
+  const r = await real(command, args, options), search = args[3] === `query=${QUERY}`;
+  if (command !== "gh" || args[0] !== "api" || !(search || Object.values(PAGES).some((q) => args[3] === `query=${q}`))) return r;
+  const errors = errorsFor(search ? "mine" : "page");
+  return errors ? { code: 1, stdout: JSON.stringify({ ...JSON.parse(r.stdout), errors }), stderr: "gh: GraphQL: Resource not accessible by integration" } : r;
+})(globalThis.host.exec);
+const cardPr = (view, n) => view.data().data.feed.find((c) => c.pr.url === urlOf(n))?.pr;
+
+test("a search that gh exits 1 on, whose only errors touch the approval requirement or who can push, updates the lists with only that pull request's requirement unknown, and one with another error keeps the last good search, with one gh call each time", async () => {
+  found.mine = [metNode(7)];
+  found.review = [asked(31)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(cardPr(view, 7).enough, true);
+  const plain = globalThis.host.exec;
+  globalThis.host.exec = ghRefuses((key) => [{ message: "no", path: [key, "nodes", 0, "baseRef", "rules"] }]);
+  found.mine = [metNode(7), metNode(8)];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  assert.deepEqual([cardPr(view, 7).enough, cardPr(view, 7).review, cardPr(view, 8).enough, cardPr(view, 8).review], [null, null, true, "approved"]);
+  assert.ok(cardIds().includes(away(31)));
+  assert.equal(searches.length, 2);
+  for (const [why, errors] of [["another error", (key) => [{ path: [key, "nodes", 0, "commits"] }]], ["the gate and another error", (key) => [{ path: [key, "nodes", 0, "pushers"] }, { path: [key, "nodes", 1, "commits"] }]], ["an error with no path", () => [{ message: "boom" }]]]) {
+    globalThis.host.exec = ghRefuses(errors);
+    found.mine = [metNode(7), metNode(8), metNode(9)];
+    const at = Date.now() + EVERY;
+    Date.now = () => at;
+    const before = searches.length;
+    await tick();
+    draw(view);
+    assert.ok(!cardIds().includes(away(9)), why);
+    assert.ok(cardIds().includes(away(8)), why);
+    assert.equal(searches.length, before + 1, why);
+    globalThis.host.exec = plain;
+  }
+  globalThis.host.exec = ((real) => async (command, args, options) => {
+    const r = await real(command, args, options);
+    return command === "gh" && args[3] === `query=${QUERY}` ? { code: 1, stdout: "not json", stderr: "" } : r;
+  })(plain);
+  Date.now = () => NOW + 9 * EVERY;
+  await tick();
+  draw(view);
+  assert.ok(!cardIds().includes(away(9)));
+});
+
+test("a further page that gh exits 1 on, whose only errors touch the approval requirement, loads with only that pull request's requirement unknown, and one with another error as well fails and keeps the loaded cards, with one gh call each time", async () => {
+  globalThis.viewport = TALL;
+  found.mine = Array.from({ length: 45 }, (_, i) => metNode(200 + i));
+  found.review = [asked(31)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(cardIds().length, CAP + 1);
+  globalThis.host.exec = ghRefuses((key) => key === "page" && [{ message: "no", path: ["page", "nodes", 0, "baseRef"] }]);
+  click("feed-more-mine");
+  await tick();
+  draw(view);
+  assert.equal(pages.length, 1);
+  assert.equal(cardIds().length, 2 * CAP + 1);
+  assert.deepEqual([cardPr(view, 220).enough, cardPr(view, 221).enough], [null, true]);
+  globalThis.host.exec = ghRefuses((key) => key === "page" && [{ path: ["page", "nodes", 0, "baseRef"] }, { path: ["page", "nodes", 1, "commits"] }]);
+  loadMore(view);
+  await tick();
+  draw(view);
+  assert.equal(pages.length, 2);
+  assert.equal(cardIds().length, 2 * CAP + 1);
+  assert.deepEqual(store.get(MORE), { mine: "failed" });
 });
 
 test("the search, a further page and the details query ask for the base branch's approval requirement and who can push in the queries they already make", () => {
   for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
-    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \}/);
+    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
   }
   assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{/g).length, 2);
@@ -11669,6 +11769,11 @@ test("a saved pull request or saved details from an earlier version load with th
   const facts = { reviewers: [{ name: "rickdubiel", state: "approved" }], checks: "passing", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
   assert.equal(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts.enough, null);
   assert.equal(detailOf({ [urlOf(7)]: { facts: { ...facts, enough: "yes" } } }, urlOf(7)).facts.enough, null);
+  assert.equal(detailOf({ [urlOf(7)]: { facts: { ...facts, enough: false } } }, urlOf(7)).facts.enough, false);
+  assert.equal(searchOf({ mine: [{ ...old, enough: false }] }).mine[0].enough, false);
+  const approved = [{ name: "rickdubiel", state: "approved" }, { name: "ada", state: "waiting" }];
+  const kept = pullOf({ [FEATURE_PR]: waitingOn({ decision: null, enough: false, reviewers: approved, namedRequests: true }) }, SHOP, "feature");
+  assert.deepEqual([kept.enough, placeOne({ ...kept, threads: 0 })], [false, "waiting"]);
   const local = { ...readPull(JSON.stringify([open(7, { reviewDecision: "" })]), "feature"), updated: NOW };
   assert.equal(withFacts(local, detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts).review, null);
   assert.equal(readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, shaped22626([RICK, review("ada", "APPROVED")]))] } })).mine[0].review, "approved");

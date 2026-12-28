@@ -16,7 +16,7 @@ const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,auth
 const REVIEWS = "latestReviews(first: 20) { totalCount nodes { author { login } state } } latestOpinionatedReviews(first: 20) { totalCount nodes { author { login } state } } ";
 const REQUESTS = "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } ";
 const COMMITS = "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
-const GATE = "baseRef { branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount } rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } } } } } "
+const GATE = "baseRef { branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount } refUpdateRule { requiredApprovingReviewCount } rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } } } } } "
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
 const GATED = ["baseRef", "pushers"];
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable "
@@ -97,11 +97,12 @@ const reviewOf = (decision, reviewers, enough) => {
 
 const objects = list => whole(list) && list.nodes.every(n => n && typeof n === "object");
 const classicOf = rule => rule === null ? 0 : rule?.requiresApprovingReviews === false ? 0 : rule?.requiresApprovingReviews === true ? count(rule.requiredApprovingReviewCount) : null;
+const updateOf = rule => rule === null ? 0 : rule && typeof rule === "object" && rule.requiredApprovingReviewCount === null ? 0 : count(rule?.requiredApprovingReviewCount);
 const requiredOf = ref => {
-  const classic = classicOf(ref?.branchProtectionRule), rules = ref?.rules;
-  if (classic === null || !objects(rules)) return null;
-  const counts = rules.nodes.filter(r => r.type === "PULL_REQUEST").map(r => count(r.parameters?.requiredApprovingReviewCount));
-  return counts.includes(null) ? null : Math.max(classic, ...counts);
+  const rules = ref?.rules;
+  if (!objects(rules)) return null;
+  const counts = [classicOf(ref.branchProtectionRule), updateOf(ref.refUpdateRule), ...rules.nodes.filter(r => r.type === "PULL_REQUEST").map(r => count(r.parameters?.requiredApprovingReviewCount))];
+  return counts.includes(null) ? null : Math.max(...counts);
 };
 const enoughOf = (node, broken) => {
   const required = broken ? null : requiredOf(node.baseRef);
@@ -359,9 +360,18 @@ export class Pulls {
   }
 }
 
+const gatedOnly = text => {
+  try {
+    const errors = JSON.parse(text)?.errors;
+    return Array.isArray(errors) && errors.length > 0 && errors.every(gated);
+  } catch {
+    return false;
+  }
+};
+
 const graphql = async args => {
   const r = await exec("gh", ["api", "graphql", ...args], { on: null, timeout: 20000 });
-  if (r.code !== 0) throw new Error("gh did not answer");
+  if (r.code !== 0 && !gatedOnly(r.stdout)) throw new Error("gh did not answer");
   return r.stdout;
 };
 
