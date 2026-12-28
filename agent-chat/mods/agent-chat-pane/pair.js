@@ -2,12 +2,9 @@ export const HOSTED_KEY = "agent-chat.hosted";
 export const SWITCH_KEY = "agent-chat.switch";
 export const TAKEOVER_KEY = "agent-chat.takeover";
 export const TAKING_KEY = "agent-chat.taking";
-export const DECLINED_KEY = "agent-chat.declined";
 export const SWITCH_MS = 10000;
 export const SWITCHING_MS = 120000;
-export const SWITCH_LABEL = "agent-chat.terminal";
-export const HANDBACK_MS = 1000;
-export const PROBE_MS = 5000;
+export const LOOK_MS = 1000;
 
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 
@@ -48,57 +45,12 @@ export function withSwitch(record, pane, session, now) {
   return { ...Object.fromEntries(fresh), [pane]: { session, at: now } };
 }
 
-export function withTakeover(record, token, { terminal, pane, chat, machine, cwd, auto = false, fill = false }, now) {
+export function withTakeover(record, token, { terminal, pane, chat, machine, cwd }, now) {
   const fresh = Object.entries(recordOf(record)).filter(([id, entry]) => id !== token && UUID.test(id) && Number.isFinite(entry?.at) && now - entry.at >= 0 && now - entry.at < SWITCH_MS);
-  return { ...Object.fromEntries(fresh), [token]: { terminal, pane, chat, machine, cwd, ...(auto ? { auto: true, fill } : {}), at: now } };
+  return { ...Object.fromEntries(fresh), [token]: { terminal, pane, chat, machine, cwd, at: now } };
 }
 
 const taking = (record, now) => Object.fromEntries(Object.entries(recordOf(record)).filter(([terminal, at]) => terminal !== "" && Number.isFinite(at) && now - at >= 0 && now - at < SWITCHING_MS));
 export const takingNow = (record, terminal, now) => Object.hasOwn(taking(record, now), terminal);
 export const withTaking = (record, terminal, now) => ({ ...taking(record, now), [terminal]: now });
 export const withoutTaking = (record, terminal, now) => Object.fromEntries(Object.entries(taking(record, now)).filter(([id]) => id !== terminal));
-
-const text = (value) => typeof value === "string" && value !== "";
-const switchMade = (entry) => UUID.test(entry.labels?.[SWITCH_LABEL] ?? "") || (Array.isArray(entry.argv) && entry.argv[0] === "/bin/sh" && entry.argv[3] === "sh" && UUID.test(entry.argv[5] ?? ""));
-
-function agentOf(entry) {
-  if (text(entry.report?.app)) return entry.report.app;
-  const program = entry.program;
-  return (program?.shell === true || program?.agent === true) && text(program.key) ? program.key : null;
-}
-
-export function claudeIn(terminals, terminal) {
-  const entry = text(terminal) ? listOf(terminals).find((item) => item.address === terminal) : null;
-  if (!entry || (typeof entry.state === "string" && entry.state !== "live") || !switchMade(entry)) return null;
-  const agent = agentOf(entry);
-  return agent ? (/claude/i.test(agent) ? "running" : "gone") : "unknown";
-}
-
-export function handback(seen, state) {
-  if (state === "running") return { seen: "claude", fire: false };
-  if (state === "gone" && seen === "claude") return { seen: false, fire: true };
-  return { seen: state === null ? false : seen, fire: false };
-}
-
-export function lineback(seen, state) {
-  if (state === "running") return { seen: seen || "line", fire: false, settled: false };
-  if (state === "gone") return { seen: false, fire: Boolean(seen), settled: true };
-  return { seen, fire: false, settled: false };
-}
-
-function parsed(raw) {
-  try {
-    return recordOf(JSON.parse(raw));
-  } catch {
-    return {};
-  }
-}
-
-const lineArgv = (argv) => argv[0] === "/bin/sh" && argv[1] === "-c" && argv[3] === "sh" && UUID.test(argv[5] ?? "");
-
-export function lineIn(result) {
-  const core = result?.code === 0 ? parsed(result.stdout) : {};
-  const argv = core.state === "live" ? core.foreground?.argv : null;
-  if (!Array.isArray(argv) || argv.length === 0) return "unknown";
-  return lineArgv(argv) ? "running" : "gone";
-}

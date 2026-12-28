@@ -10,8 +10,8 @@ import { outcomeOf, replyOf } from "./asked.js";
 import { MEASURE_WAIT_MS, SLIDE_MS, answerOf, answered, cardKey, cardStep, chatPane, finish, freshSlide, freshState, hiddenQuestion, lastOpen, newChatPane, slideHeight, slideStep, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
-import { DECLINED_KEY, HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, TAKING_LINGER_MS, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, hostGone, retaking, selfHosted, sessionHeld, strandedText, switchNote, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
-import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
+import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, hostGone, retaking, selfHosted, sessionHeld, strandedText, switchNote, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, shellIdle, startOf } from "./continue.js";
 import { DRAFTS_KEY, openChat } from "./open.js";
 import { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, PROJECT_FINDER, REFRESH_OVERLAY, accountName, listNote, matchingAccounts, matchingProjects, newChatRequest, ownPlace, projectAccounts, projectKey, projectName, projectsOf } from "./newchat.js";
 import { commandOf, createOutbox, deliver, sendNowCommand, unqueueCommand } from "./outbox.js";
@@ -24,7 +24,7 @@ import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
 import { createKeeper } from "./keeper.js";
 import { HEADER_MS, createHeader } from "./header.js";
-import { HANDBACK_MS } from "./pair.js";
+import { LOOK_MS } from "./pair.js";
 import { agentLine, createTasks, sessionAgents, sessionCrew, sessionHeading } from "./tasks.js";
 import { liveLine } from "./doing.js";
 import { createStream } from "./stream.js";
@@ -285,13 +285,6 @@ function retake(terminal) {
   if (kept) setShared(TAKING_KEY, kept);
 }
 
-function decline(terminal) {
-  const kept = retaking(shared(DECLINED_KEY), terminal, Date.now());
-  if (kept) setShared(DECLINED_KEY, kept);
-}
-
-const undecline = (terminal) => setShared(DECLINED_KEY, withoutTaking(shared(DECLINED_KEY), terminal, Date.now()));
-
 function parkTerminal(terminal) {
   try {
     run("terminal.park", { terminal });
@@ -439,7 +432,7 @@ export default class AgentChat extends View {
     this.splits ??= this.splitter(cx);
     const keeper = createKeeper({ ...this.herdrIo(), split: this.splits });
     this.publishHeader(null, cx);
-    cx.timer.every(HANDBACK_MS, () => {
+    cx.timer.every(LOOK_MS, () => {
       if (!this.closed) keeper.step();
     });
     let seen = new Map();
@@ -668,7 +661,7 @@ export default class AgentChat extends View {
   }
 
   openTakeover(token, cx) {
-    this.takeover = { token, entry: null, exiting: false, starting: false, turn: null, called: false, unzoomed: false, install: null, refused: null, failure: null, reason: null, cwd: null, parking: false, made: false, own: null, backing: false };
+    this.takeover = { token, entry: null, exiting: false, starting: false, turn: null, called: false, unzoomed: false, install: null, refused: null, failure: null, reason: null, cwd: null, parking: false, own: null, backing: false };
     const over = this.takeover;
     if (checking()) return;
     const pump = this.pumpOn(cx);
@@ -694,36 +687,19 @@ export default class AgentChat extends View {
     setShared(TAKEOVER_KEY, taken.rest);
     const { entry } = taken;
     this.takeoverChanged({ entry });
+    if (entry.auto) return this.dropAuto();
     this.keepTaking(entry.terminal, () => this.takeover?.entry === entry && !this.takeover.back && (this.takeover.sessions || this.takeover.turn || !this.backDue()))
       .then(() => {
-        if (!this.closed && this.takeover === over && !over.back && this.backDue()) this.keepDeclined(over);
+        if (this.takeover === over && !over.back && !over.backing && (this.closed || this.backDue())) untake(entry.terminal);
       });
     const io = { ...this.launchIo(), terminals: () => terminals(), uuid: () => randomUUID() };
     const still = () => !this.closed && this.takeover === over && !over.called && !over.back;
     const outcome = await switchToChat({ entry, installer: installerOf(), io, show: (patch) => this.turnChanged(patch), still })
       .catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
     if (this.closed) return;
-    if (entry.auto && outcome.refused) return this.dropAuto();
-    if (entry.auto && !this.placeChat()) return;
     if (outcome.sessions) return this.takeoverChanged({ exiting: false, starting: false, turn: null, ...outcome });
     if (!outcome.id) return this.takeoverChanged({ exiting: false, starting: false, turn: null, ...outcome });
     this.pump.later((cx) => this.takeoverStart(outcome, cx));
-  }
-
-  async keepDeclined(over) {
-    if (over.declined) return;
-    const { terminal } = over.entry;
-    const until = Date.now() + TAKING_LINGER_MS;
-    Object.assign(over, { declined: true, lingering: true });
-    while (!this.closed && this.takeover === over && !over.back) {
-      decline(terminal);
-      if (over.lingering && Date.now() >= until) {
-        over.lingering = false;
-        if (!over.backing) untake(terminal);
-      }
-      await this.pump.sleep(SWITCH_STEP_MS);
-    }
-    undecline(terminal);
   }
 
   async keepTaking(terminal, going) {
@@ -733,12 +709,12 @@ export default class AgentChat extends View {
     }
   }
 
-  takeoverStart({ id, start, made }, cx, listed = true) {
+  takeoverStart({ id, start }, cx, listed = true) {
     const { entry, token } = this.takeover;
     this.dropEmpty();
     setShared(START_KEY, offerStart(shared(START_KEY), id, start, Date.now()));
     setShared(HOSTED_KEY, withHosted(shared(HOSTED_KEY), panes(), entry.chat, id, entry.machine, token));
-    this.takeoverChanged({ sessions: null, busy: false, parking: true, made }, cx);
+    this.takeoverChanged({ sessions: null, busy: false, parking: true }, cx);
     this.openChat({ id, machine: entry.machine }, cx, listed);
   }
 
@@ -750,7 +726,7 @@ export default class AgentChat extends View {
     if (this.closed || this.takeover !== over || over.back) return;
     if (claude !== "gone") return this.takeoverChanged({ busy: false, sessions: null, refused: claude });
     this.pump.later((cx) => {
-      if (this.takeover === over && !over.back) this.takeoverStart({ ...startOf(picked, over.cwd, randomUUID), made: over.made }, cx, false);
+      if (this.takeover === over && !over.back) this.takeoverStart(startOf(picked, over.cwd, randomUUID), cx, false);
     });
   }
 
@@ -866,7 +842,7 @@ export default class AgentChat extends View {
       } catch (error) {
         notify({ title: "Agent chat", body: `Herdr could not close the chat pane: ${String(error?.message ?? error)}. Claude Code runs in the new terminal beside it.`, level: "error" });
       }
-      this.putAway(over.entry, over.made);
+      this.putAway(over.entry);
     }));
   }
 
@@ -892,25 +868,6 @@ export default class AgentChat extends View {
     }
   }
 
-  placeChat() {
-    const { chat, pane, fill } = this.takeover.entry;
-    const zoomed = () => Boolean(panes().find((p) => p.pane === chat)?.zoomed);
-    try {
-      if (fill && !zoomed()) run("pane.zoom", { pane: chat });
-    } catch {}
-    try {
-      run("pane.swap", { pane: chat, target: pane });
-      return true;
-    } catch (error) {
-      notify({ title: "Agent chat", body: `Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`, level: "error" });
-      try {
-        if (zoomed()) run("pane.zoom", { pane });
-      } catch {}
-      this.dropAuto();
-      return false;
-    }
-  }
-
   dropAuto() {
     const { chat, terminal } = this.takeover.entry;
     Object.assign(this.takeover, { back: true, sessions: null });
@@ -924,20 +881,20 @@ export default class AgentChat extends View {
 
   parked() {
     if (!this.takeover?.parking) return;
-    const { entry, made } = this.takeover;
+    const { entry } = this.takeover;
     this.takeover = null;
     untake(entry.terminal);
-    this.putAway(entry, made);
+    this.putAway(entry);
   }
 
-  putAway(entry, made) {
+  putAway(entry) {
     try {
       if (!panes().some((p) => p?.terminal === entry.terminal)) return;
     } catch {}
-    if (!made) return parkTerminal(entry.terminal);
-    const io = { run: (name, args) => run(name, args), hc: (args) => hc(args) };
-    Promise.resolve().then(() => claudeState(terminals(), entry.terminal, io.hc)).catch(() => "unknown")
-      .then((state) => state === "gone" && closeTerminal(entry, io).then((ended) => ended || parkTerminal(entry.terminal)));
+    const io = { run: (name, args) => run(name, args), hc: (args) => hc(args), exec: (command, args, options) => exec(command, args, options), terminals: () => terminals() };
+    Promise.resolve().then(() => shellIdle(entry.terminal, entry.machine, io)).catch(() => false)
+      .then((idle) => (idle ? closeTerminal(entry, io) : null))
+      .then((ended) => ended || parkTerminal(entry.terminal), () => parkTerminal(entry.terminal));
   }
 
   openNew(overlay, request, cx) {
@@ -2632,8 +2589,6 @@ export default class AgentChat extends View {
 
   async close() {
     this.closed = true;
-    if (this.takeover?.declined) undecline(this.takeover.entry.terminal);
-    if (this.takeover?.lingering) untake(this.takeover.entry.terminal);
     this.header?.close();
     this.pump?.close();
     if (this.block) return;

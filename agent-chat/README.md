@@ -738,8 +738,8 @@ run("agent-chat.resume");
 
 ## The block copy
 
-agent-chat ends the hosts of closed chats, takes a session back from a
-switch terminal, and marks a focused chat's turn as seen. Without a chat
+agent-chat ends the hosts of closed chats and marks a focused chat's turn
+as seen. Without a chat
 pane or an `agent-chat-pane` header in the layout, no copy is left to do
 that. So a layout places one more agent-chat copy as a hidden 0px block,
 as Herdr's own `desktop-notifications` and `dock-badge` sit. The block
@@ -747,8 +747,6 @@ copy draws nothing and opens no chat. It runs:
 
 - the sweep that ends a host no chat pane shows, and the extra hosts of
   one session, every 5 seconds,
-- the automatic take-back once Claude Code exits in a terminal that
-  **Continue in a terminal** opened, every second, for every pane,
 - the `herdr.seen` label of the chat that has focus in the active window,
   every second,
 - the Chat | Terminal switch and the chat status in the Glass header, for
@@ -761,8 +759,8 @@ To add it, put this block in the `children` of the layout's root node:
 ```
 
 The block works beside the `agent-chat-pane` header. Shared records keep
-the two from ending one host twice or taking one terminal back twice, and
-both write the host's own turn as seen. "The block copy" in
+the two from ending one host twice, and both write the host's own turn as
+seen. "The block copy" in
 [docs/host-protocol.md](docs/host-protocol.md) holds the details.
 
 ## Controls in the Glass header
@@ -860,7 +858,9 @@ offers only the side the pane does not show now.
   in the terminal, the chat pane lists the sessions of the terminal's
   folder under **New chat**, as the palette's **Continue in chat** does, and
   starts the one you pick. A terminal that **Continue in a terminal**
-  opened still names its session after its Claude Code has exited. When the
+  opened still names its session after its Claude Code has exited, and the
+chat then finds the session's transcript in whichever Claude account folder
+holds it, so the chat's host copies it into its own account. When the
   folder has no session, a new chat starts at once. The chat lists the
   sessions as soon as `/exit` is typed, so the switch stays fast. When
   that early list still shows the old Claude Code process holding the
@@ -868,32 +868,18 @@ offers only the side the pane does not show now.
   the session in its own pane as soon as no process holds it. When a
   process still holds it after 5 seconds, the chat starts nothing and says
   so. End that Claude Code, then switch again. Once the chat is
-  attached, a terminal that **Continue in a terminal** opened is closed,
-  unless Claude Code runs in it again, and a terminal you started is put
-  away.
-- Once Claude Code exits in a terminal that **Continue in a terminal**
-  opened, such as after `/exit`, the chat takes the session back by
-  itself, within a few seconds, on this computer or on another machine.
-  This holds also when Herdr names only a shell in that terminal while
-  Claude Code runs there. The chat then sees the exit when the terminal's
-  start-up `/bin/sh` line gives way to the login shell. It reads the
-  terminal for this only while the session waits, and stops once it takes
-  the session back or the terminal closes.
-  It finds the session's transcript in whichever Claude account folder
-  holds it, and the chat's host copies it into its own account.
-  It types nothing into the terminal. A chat pane opens beside the
-  terminal while the chat checks the session, and takes the terminal's
-  place only once the checks pass. When Claude Code runs there again,
-  when a live Claude Code process still holds the session 5 seconds after
-  Claude Code exited, or when the session has no message yet, that pane
-  closes and the terminal stays as it is. When a check fails instead, such as when the sessions cannot be
-  listed, the pane takes the terminal's place, says why, and offers **Back
-  to terminal**. **Continue in chat** stays the manual way back.
+  attached, the terminal is ended when it holds only an idle shell: a bare
+  login or interactive shell at its prompt, with no child process and no
+  Herdr sub-agent. A terminal that still runs a program, a script, a child
+  process or a sub-agent, or whose state cannot be read, is put away and
+  keeps running.
+- When you end Claude Code in a terminal, by `/exit` or any other way, the
+  terminal stays in its pane at its shell prompt. No chat comes back by
+  itself, however long the shell stays open. **Continue in chat** is the way
+  back to the chat.
 - When a step fails, the pane says why. A failed **Continue in chat** offers
   **Back to terminal**, and so does the session list in the pane. So does
-  a chat that ends before it attaches. While that pane stays open, the
-  chat does not take that terminal back by itself, so no second chat pane
-  opens beside it. Before **Back to terminal** starts Claude Code, it
+  a chat that ends before it attaches. Before **Back to terminal** starts Claude Code, it
   checks that no live process holds the session. When one does, or the
   check cannot be read, it starts nothing, says why, and puts your
   terminal back. When the check cannot be read, the notice gives the
@@ -903,7 +889,8 @@ offers only the side the pane does not show now.
   the pane offers no **Back to terminal** and asks you to close it. When the
   chat had already ended Claude Code in the terminal and knows its session,
   **Back to terminal** starts Claude Code on that session in a new
-  terminal in the pane's place, puts your terminal away, and types nothing
+  terminal in the pane's place, ends or puts away your terminal by the
+  same idle-shell rule, and types nothing
   into it. When that new terminal fails, it closes the new terminal, shows a
   notice, and puts your terminal back. When it cannot confirm Claude Code
   in the new terminal within 20 seconds, it leaves that terminal open

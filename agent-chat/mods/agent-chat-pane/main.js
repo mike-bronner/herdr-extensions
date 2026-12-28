@@ -1,15 +1,13 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, exec, focused, hc, machines, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
+import { checking, focused, hc, machines, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
 import { randomUUID } from "crypto";
-import { DECLINED_KEY, HANDBACK_MS, HOSTED_KEY, PROBE_MS, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, lineIn, lineback, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { HOSTED_KEY, LOOK_MS, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 import { SWEEP_MS, sweep } from "./sweep.js";
 import { PUMP_MS, createPump } from "./pump.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
-const HC_LINE = 'PATH="$PATH:$HOME/.local/bin" exec hc "$@"';
-const probeOpen = (at, now) => at !== null && now - at >= 0 && now - at < PROBE_MS;
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -109,7 +107,7 @@ function tryRun(name, args) {
   } catch {}
 }
 
-export async function chatInPlace(p, pump, auto = false) {
+export async function chatInPlace(p, pump) {
   if (!p?.terminal || taking) return;
   taking = true;
   let took = false;
@@ -123,9 +121,7 @@ export async function chatInPlace(p, pump, auto = false) {
       failed("Herdr does not list this terminal's tab in a space, so no chat was opened.");
       return;
     }
-    if (auto && takingNow(shared(DECLINED_KEY), p.terminal, Date.now())) return;
     if (takingNow(shared(TAKING_KEY), p.terminal, Date.now())) {
-      if (auto) return;
       failed("A switch of this terminal to a chat already runs. Wait for its outcome.", "info");
       return;
     }
@@ -136,18 +132,16 @@ export async function chatInPlace(p, pump, auto = false) {
     const chat = await splitChat({ pane: p.pane, props: { takeover: token } }, pump);
     if (!chat) return untake();
     const fill = alone || Boolean(p.zoomed);
-    if (!auto) {
-      if (fill && !panes().find((item) => item.pane === chat)?.zoomed) tryRun("pane.zoom", { pane: chat });
-      try {
-        run("pane.swap", { pane: chat, target: p.pane });
-      } catch (error) {
-        failed(`Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`);
-        if (p.zoomed) tryRun("pane.zoom", { pane: p.pane });
-        tryRun("pane.close", { pane: chat });
-        return untake();
-      }
+    if (fill && !panes().find((item) => item.pane === chat)?.zoomed) tryRun("pane.zoom", { pane: chat });
+    try {
+      run("pane.swap", { pane: chat, target: p.pane });
+    } catch (error) {
+      failed(`Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`);
+      if (p.zoomed) tryRun("pane.zoom", { pane: p.pane });
+      tryRun("pane.close", { pane: chat });
+      return untake();
     }
-    setShared(TAKEOVER_KEY, withTakeover(shared(TAKEOVER_KEY), token, { terminal: p.terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null, auto, fill }, Date.now()));
+    setShared(TAKEOVER_KEY, withTakeover(shared(TAKEOVER_KEY), token, { terminal: p.terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null }, Date.now()));
   } catch (error) {
     failed(`Continue in chat stopped: ${String(error?.message ?? error)}`);
     if (took) {
@@ -177,14 +171,10 @@ export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
     this.toolsWidth = 0;
-    this.watched = null;
-    this.seen = false;
-    this.settled = null;
-    this.probing = null;
     if (checking()) return;
     this.pump = createPump(() => Date.now());
     cx.timer.every(PUMP_MS, (cx) => this.pump.run(cx, (error) => failed(String(error?.message ?? error))));
-    cx.timer.every(HANDBACK_MS, (cx) => this.watch(cx));
+    cx.timer.every(LOOK_MS, () => this.look(this.me()));
     let seen = new Map();
     const io = { own: () => props()?.pane, terminals: () => terminals(), panes: () => panes(), machines: () => machines(), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), hc: (args) => hc(args), now: () => Date.now() };
     cx.timer.every(SWEEP_MS, () => {
@@ -197,35 +187,6 @@ export default class Pane extends View {
         if (command === "newtab") newChatTab();
         this.pump.mark();
       }
-    });
-  }
-
-  watch(cx) {
-    const p = this.me();
-    if (p?.terminal !== this.watched) Object.assign(this, { watched: p?.terminal, seen: false, settled: null });
-    const state = claudeIn(terminals(), p?.terminal);
-    const { seen, fire } = handback(this.seen, state);
-    this.seen = seen;
-    if (state === null) this.settled = null;
-    if (fire) cx.spawn(async () => chatInPlace(p, this.pump, true));
-    else if (state === "gone" || state === "unknown") this.probe(p.terminal);
-    this.look(p);
-  }
-
-  probe(terminal) {
-    if (this.settled === terminal || probeOpen(this.probing, Date.now())) return;
-    const at = Date.now();
-    this.probing = at;
-    Promise.resolve().then(() => exec("/bin/sh", ["-c", HC_LINE, "sh", "get", "--json", terminal], { timeout: PROBE_MS })).catch(() => null).then((result) => {
-      if (this.probing !== at) return;
-      this.probing = null;
-      const p = this.me();
-      const state = claudeIn(terminals(), terminal);
-      if (!probeOpen(at, Date.now()) || p?.terminal !== terminal || state === null || state === "running") return;
-      const { seen, fire, settled } = lineback(this.seen, lineIn(result));
-      this.seen = seen;
-      if (settled) this.settled = terminal;
-      if (fire) chatInPlace(p, this.pump, true);
     });
   }
 

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { EXIT_STEP_MS, MISE_WAIT_MS, TURN_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, accountsArgs, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, recordArgs, shellStays, transcriptAccount, transcriptArgs, startOf, switchLabel } from "../mods/agent-chat/continue.js";
+import { EXIT_STEP_MS, MISE_WAIT_MS, TURN_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, accountsArgs, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, recordArgs, shellIdle, shellStays, transcriptAccount, transcriptArgs, startOf, switchLabel } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 import { installText } from "../mods/agent-chat/install.js";
 
@@ -761,4 +761,80 @@ test("the record script runs no mise without the terminal's folder, skips a reco
   const missing = c.read(4244);
   assert.notEqual(missing.status, 0);
   assert.equal(missing.reply, null);
+});
+
+const idleCore = (extra = {}) => ({ address: "t1", state: "live", pid: 10, argv: ["/bin/sh", "-c", "line", "sh", "/work", ID, ""], foreground: { pid: 10, name: "zsh", argv: ["/bin/zsh", "-l"] }, labels: {}, parent: null, ...extra });
+function idleWorld({ target = idleCore(), others = [], listed = null, pgrep = { code: 1, stdout: "", stderr: "" }, address = "t1" } = {}) {
+  const calls = [];
+  const cores = new Map([[address, target], ...others.map((item) => [item.address, item])]);
+  const io = {
+    hc: async (args) => {
+      calls.push(["hc", args]);
+      const found = cores.get(args.at(-1));
+      if (typeof found === "function") return found();
+      return found ? { code: 0, stdout: JSON.stringify(found), stderr: "" } : { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found" } }) };
+    },
+    exec: async (...args) => {
+      calls.push(["exec", ...args]);
+      if (typeof pgrep === "function") return pgrep();
+      return pgrep;
+    },
+    terminals: () => listed ?? [{ address }, ...others.map((item) => ({ address: item.address, state: item.state ?? "live" }))],
+  };
+  return { io, calls };
+}
+
+test("shellIdle holds only for a live bare interactive shell in the foreground of its own terminal, with no child process and no live Herdr descendant, and asks pgrep on the terminal's machine", async () => {
+  const local = idleWorld({ others: [idleCore({ address: "t5", parent: null })] });
+  assert.equal(await shellIdle("t1", null, local.io), true);
+  assert.deepEqual(local.calls.filter(([kind]) => kind === "exec"), [["exec", "pgrep", ["-P", "10"], { on: null, timeout: TAIL_TIMEOUT_MS }]]);
+  for (const argv of [["-zsh"], ["/bin/bash", "--login"], ["zsh", "-il"], ["fish", "--interactive"]]) {
+    assert.equal(await shellIdle("t1", null, idleWorld({ target: idleCore({ foreground: { pid: 10, name: "x", argv } }) }).io), true, JSON.stringify(argv));
+  }
+  const remote = idleWorld({ address: "vps/t7", target: idleCore({ address: "vps/t7" }) });
+  assert.equal(await shellIdle("vps/t7", "vps", remote.io), true);
+  assert.deepEqual(remote.calls.filter(([kind]) => kind === "exec")[0][3], { on: "vps", timeout: TAIL_TIMEOUT_MS });
+});
+
+test("shellIdle fails closed for a program, a script, a child process, an unreadable or missing field, and a terminal that is not live", async () => {
+  const cases = [
+    ["Claude Code runs", { target: idleCore({ foreground: { pid: 11, name: "claude", argv: ["claude"] } }) }],
+    ["a script with no child", { target: idleCore({ foreground: { pid: 10, name: "bash", argv: ["bash", "job.sh"] } }) }],
+    ["a -lc command", { target: idleCore({ foreground: { pid: 10, name: "zsh", argv: ["zsh", "-lc", "sleep 9"] } }) }],
+    ["a -c command", { target: idleCore({ foreground: { pid: 10, name: "sh", argv: ["/bin/sh", "-c", "x"] } }) }],
+    ["no shell", { target: idleCore({ foreground: { pid: 10, name: "node", argv: ["node"] } }) }],
+    ["a child process", { pgrep: { code: 0, stdout: "4242\n", stderr: "" } }],
+    ["pgrep fails", { pgrep: { code: 2, stdout: "", stderr: "bad" } }],
+    ["pgrep throws", { pgrep: () => { throw new Error("no exec"); } }],
+    ["no foreground", { target: idleCore({ foreground: null }) }],
+    ["no foreground argv", { target: idleCore({ foreground: { pid: 10, name: "zsh" } }) }],
+    ["no pid", { target: idleCore({ pid: undefined }) }],
+    ["no labels", { target: idleCore({ labels: undefined }) }],
+    ["no parent field", { target: idleCore({ parent: undefined }) }],
+    ["finished", { target: idleCore({ state: "finished" }) }],
+    ["unreadable", { target: () => ({ code: 0, stdout: "not json", stderr: "" }) }],
+    ["hc fails", { target: () => Promise.reject(new Error("hc is missing")) }],
+  ];
+  for (const [name, setup] of cases) {
+    const world = idleWorld(setup);
+    assert.equal(await shellIdle("t1", null, world.io), false, name);
+  }
+  assert.equal(await shellIdle("", null, idleWorld().io), false);
+});
+
+test("shellIdle fails closed for a terminal with a live Herdr descendant by parent, near or far, and when a parent cannot be read", async () => {
+  const child = idleCore({ address: "t5", parent: "t1" });
+  assert.equal(await shellIdle("t1", null, idleWorld({ others: [child] }).io), false, "a direct sub-agent");
+  const far = [idleCore({ address: "t5", parent: "t6", state: "live" }), idleCore({ address: "t6", parent: "t1", state: "finished" })];
+  assert.equal(await shellIdle("t1", null, idleWorld({ others: far, listed: [{ address: "t1" }, { address: "t5", state: "live" }] }).io), false, "a sub-agent of a finished sub-agent");
+  const remote = idleWorld({ address: "vps/t7", target: idleCore({ address: "vps/t7" }), others: [idleCore({ address: "vps/t8", parent: "t7" })] });
+  assert.equal(await shellIdle("vps/t7", "vps", remote.io), false, "a remote sub-agent whose parent names the bare id");
+  assert.equal(await shellIdle("t1", null, idleWorld({ listed: [{ address: "t1" }, { address: "t9" }] }).io), false, "a live terminal whose details cannot be read");
+  const loop = [idleCore({ address: "t5", parent: "t6" }), idleCore({ address: "t6", parent: "t5" })];
+  assert.equal(await shellIdle("t1", null, idleWorld({ others: loop }).io), false, "a parent loop never settles");
+  assert.equal(await shellIdle("t1", null, idleWorld({ listed: "broken" }).io), false, "an unreadable terminal list");
+  const finished = idleWorld({ others: [idleCore({ address: "t5", parent: "t1", state: "finished" })] });
+  assert.equal(await shellIdle("t1", null, finished.io), true, "a finished sub-agent holds nothing");
+  const elsewhere = idleWorld({ others: [idleCore({ address: "vps/t5", parent: "t1" })] });
+  assert.equal(await shellIdle("t1", null, elsewhere.io), true, "a terminal on another machine is not a descendant");
 });

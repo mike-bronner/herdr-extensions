@@ -2362,9 +2362,7 @@ chat pane can run once the last chat pane closes:
 
 - the sweep of "A closed chat pane" and "Duplicate hosts", every
   **sweep**,
-- the automatic take-back of "Switch between chat and terminal", every
-  **take-back step**, for every pane whose terminal a switch made,
-- the `herdr.seen=<turn>` label of "Seen" below, every **take-back step**,
+- the `herdr.seen=<turn>` label of "Seen" below, every **seen step**,
 - the header controls of "Header controls for Glass" below, for every
   pane, every **header step**.
 
@@ -2376,12 +2374,10 @@ is not a block copy. Add the block to the root node's `children`:
 ```
 
 The block copy runs beside the `agent-chat-pane` header, so both can act
-on one host or one terminal:
+on one host:
 
 - Every copy records a host it ends in `agent-chat.ending` before it ends
   it, so no second copy ends that host within **ending**.
-- A take-back records its terminal in `agent-chat.taking` before it splits
-  a chat pane, so a second copy starts nothing for that terminal.
 - Every writer of `herdr.seen` writes the host's own `turn` as it reads it
   then, so two writers set the same value.
 
@@ -2392,8 +2388,8 @@ same records keep those copies apart.
 `agent-chat.hosted` entry names a live host, and that host's `turn` is not
 its `herdr.seen` label, the block copy runs `hc label <address>
 herdr.seen=<turn>` once for that turn. When the label does not take, it
-writes it again at the next **take-back step**. The `agent-chat-pane`
-header does the same for its own pane.
+writes it again at the next **seen step**. The `agent-chat-pane`
+header does the same for its own pane, on the same step.
 
 | Name | Value | What it bounds |
 |---|---|---|
@@ -2401,6 +2397,7 @@ header does the same for its own pane.
 | orphan | 10 s | Time a host goes without a pane before a sweep ends it |
 | duplicate | 30 s | Time two or more hosts serve one session before a sweep ends the extra ones |
 | ending | 60 s | Time other copies leave a host alone after one copy ended it |
+| seen step | 1 s | Time between two seen checks of the block copy or a header copy |
 
 ### Header controls for Glass
 
@@ -2486,7 +2483,7 @@ at}`. Each copy keeps the last click id it handled per pane:
 the terminal in `agent-chat.taking`, splits a chat pane with props
 `{takeover: <token>}`, zooms it when the terminal was alone or zoomed,
 swaps it into the terminal's place and writes the `agent-chat.takeover`
-entry without `auto`. When `agent-chat.taking` already holds the terminal,
+entry. When `agent-chat.taking` already holds the terminal,
 as while the header's own **Continue in chat** runs, it starts nothing and
 shows a notice.
 
@@ -2540,8 +2537,7 @@ the window is hidden as the copy's other timers.
 
 When the host is dead, the chat shows its rows and an Ended bar in place of
 the box, with the reason and **Resume**. Nothing resumes by itself but the
-restart of an older host and the take-back from a terminal (see "Switch
-between chat and terminal"). The reason comes from the `exit` line or
+restart of an older host. The reason comes from the `exit` line or
 `state.ended`, with its `error`, or is `lost`.
 
 When the reason is `session-not-found`, a resume would fail the same way.
@@ -2673,7 +2669,14 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
    the one Back to terminal passes as `<account folder>`. Without a record,
    the session is the one the terminal's `agent-chat.terminal` label names,
    and without a label, the session id in the sixth item of the switch's
-   `/bin/sh` argv.
+   `/bin/sh` argv. With such a session id and no record, as once Claude
+   Code has exited, it finds the account folder that holds the session's
+   transcript, on the session's machine, before `sessions`. It looks under
+   `projects/<name>/<session id>.jsonl` (see "`sessions`") in the account
+   folder that mise sets for the folder, then `CLAUDE_CONFIG_DIR`, then
+   `~/.claude`, then each `~/.claude-*` folder that has a `projects`
+   folder. The newest copy wins. When it finds one, `sessions` runs with
+   `--config-dir <that folder>` and the resume passes `--adopt` with it.
 2. Types `/exit` with `hc send --json --if idle <terminal> -- /exit`, and
    without `--if` when Claude Code reports `done`. It waits up to **exit
    wait** for Claude Code to exit.
@@ -2693,24 +2696,33 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
    With a record, `sessions` runs with `--config-dir <record's account
    folder>`, and the resume passes `--adopt` with that folder, so the chat's
    host copies the transcript into its own account.
-4. Once the chat has attached, closes a terminal the switch made, and parks
-   a terminal the user started with `terminal.park`. Before it closes a
-   terminal the switch made, it reads Claude Code's state there again, and
-   leaves the terminal alone unless it reads `gone`.
+4. Once the chat has attached, ends the terminal when it holds only an
+   idle shell, and otherwise hides it with `terminal.park`, where it keeps
+   running. It reads the terminal with a fresh `hc get --json <terminal>`,
+   because `hc ls --json` rows carry no pid, foreground, labels or parent.
+   The terminal holds only an idle shell when all of these hold:
+   - Its `state` is `live`, its `pid` is a number above 1, and its
+     foreground `pid` is that same `pid`.
+   - Its foreground argv is a bare interactive shell: a shell name such as
+     `zsh`, `-zsh` or `/bin/bash`, followed by nothing but `-l`, `-i`,
+     `--login` or `--interactive`. A shell that runs a script or a `-c`
+     command does not count, even with no child process at that moment.
+   - Its `labels` is an object and its `parent` is `null` or an address.
+   - No live terminal of `terminals()` on the same machine descends from
+     it by `parent`, near or far, because `hc kill` ends a terminal's
+     Herdr sub-agents with it, and they are no operating system children.
+     The copy reads each live terminal's `parent` with `hc get`.
+   - `pgrep -P <pid>`, run on the terminal's machine, exits 1 with no
+     output, so the shell has no child process.
+
+   Any field that is missing or cannot be read hides the terminal instead.
+   To end it, the copy closes its pane with `pane.close`, else runs `hc
+   kill` on the session's machine, and hides it when both fail.
 
 When Chat refuses or fails, as at its end or at a pick, or its chat ends
-before it attaches, the pane marks the terminal in the shared value
-`agent-chat.declined`, an object keyed by terminal address,
-`{"<terminal>": <ms>}`. It keeps that mark fresh while it stays with no
-session, and drops it after **Back to terminal** and when it closes. An
-entry younger than **switch run** counts. While it counts, no copy takes
-that terminal back by itself (see "Chat, by itself, once Claude Code
-exits"), so no second chat pane opens beside the refused one. Chat on that
-terminal is not held by it. The pane drops its terminal's
-`agent-chat.taking` entry **taking linger** after the mark starts, and at
-once when it closes, so the sweep goes on. Until then, a copy whose code
-reads only `agent-chat.taking`, as a pane opened before this mark existed,
-also starts nothing.
+before it attaches, the pane drops its terminal's `agent-chat.taking`
+entry, so a later Chat on that terminal starts again, and it drops the
+entry when it closes. It writes no other mark.
 
 When a step fails, the pane offers **Back to terminal**, which brings
 Claude Code back on the session in a new terminal, with the line above, no
@@ -2741,89 +2753,14 @@ when no pane shows the old terminal. While the terminal is still shown,
 Back stays on offer. When another chat pane runs the session then, Back
 starts no Claude Code and puts the terminal back.
 
-**Chat, by itself, once Claude Code exits.** Each `agent-chat-pane` header
-copy watches its own terminal every **take-back step**, and the block copy
-(see "The block copy") watches the terminal of every pane the same way.
-What follows says "the copy" for either. It watches only a
-live terminal that a switch made: one with an `agent-chat.terminal` label
-that holds a session id, or the switch's `/bin/sh` argv with a session id
-in its sixth item. It reads Claude Code's state the way step 1 of
-"Continue in chat" reads it from `terminals()`: `running` when the
-terminal's agent report or program names Claude, `gone` when it names
-another program, and unknown when it names none. A copy that has
-seen `running` and then reads `gone` starts the switch above once, as the
-Chat button does, with `"auto": true` in its `agent-chat.takeover` entry,
-and `"fill": true` when the terminal is alone in its tab or zoomed. An
-unknown read keeps what the copy has seen.
-
-A switch that confirmed Claude Code only through `sessions` leaves
-`terminals()` naming a shell, because Herdr's foreground there is the
-line's `/bin/sh`. So while `terminals()` reads `gone` or unknown, and the
-copy has not fired from a `running` it saw there, the copy also reads the
-terminal with `hc get --json <terminal>`, one read at a time. It runs
-`hc` on this computer through Herdr's `exec`, from `PATH` or else
-`~/.local/bin`, with a timeout of the **probe limit**, so Herdr ends
-a read that hangs. When the foreground argv is the line's (`/bin/sh`,
-`-c`, then `sh` third and a session id fifth), the line still runs, and
-the copy counts Claude Code as seen. When the live foreground argv is
-anything else, the line has reached `exec "$s" -l`, so Claude Code has
-exited. A copy that saw the line then starts the switch above once, as
-for `gone`. A failed read, or a read with no foreground argv, keeps what
-the copy has seen. Once a read shows the line ended, the copy reads that
-terminal no more, so these reads run only while a switched session waits
-for its take-back. A read that has not answered within the probe
-limit is ended, and the next take-back step reads again. A read whose start
-lies ahead of the clock, as after the clock was set back, is given up the
-same way. The copy
-drops an answer that comes after the probe limit, after a newer read
-started, after its pane moved to another terminal, or once `terminals()`
-no longer counts the terminal as a switch terminal or names Claude Code
-there again.
-
-A terminal that stops counting as a switch terminal clears what the copy
-has seen and lets it read again. So does a move of the pane to another
-terminal: what the copy saw in one terminal never starts a take-back for
-another. While a
-switch of the terminal to a chat runs, as after Chat typed `/exit`, or
-while `agent-chat.declined` marks the terminal, the copy starts nothing
-and shows no notice. That exit then counts as seen, so the copy starts
-nothing for it once the mark goes.
-
-An `auto` switch differs from Chat in these ways, so it never ends a Claude
-Code that runs again or starts a host beside one:
-
-- The copy splits the chat pane beside the terminal and leaves it there.
-  The chat copy zooms it (with `fill`) and swaps it into the terminal's
-  place only after every check below passes.
-- It types nothing and reads no session record (`sessions/<pid>.json`). It refuses when Claude
-  Code does not read `gone`, which `hc get` settles when `terminals()`
-  names no program.
-- The session is the one the terminal's label names, or its argv names as
-  in step 1. It refuses when `sessions` does not list that session, or
-  lists it as alive, and offers no list. A session listed as held waits
-  for **held wait**, as in step 3 of Chat, because the copy can see `gone`
-  while the old Claude Code still ends. It refuses when the session is
-  still held after that.
-- With a session id from the label or the argv, and before `sessions`, it
-  finds the account folder that holds the session's transcript, on the
-  session's machine. It looks under `projects/<name>/<session id>.jsonl`
-  (see "`sessions`") in the account folder that mise sets for the folder,
-  then `CLAUDE_CONFIG_DIR`, then `~/.claude`, then each `~/.claude-*` folder
-  that has a `projects` folder. The newest copy wins. Without a session id
-  it searches nothing and refuses, as above. When it finds one, `sessions` runs with
-  `--config-dir <that folder>` and the resume passes `--adopt` with it.
-  When it finds none, `sessions` runs without `--config-dir` and the resume
-  passes no `--adopt`.
-- On any refusal, it closes the chat pane with no notice, so the terminal
-  never leaves its place.
-- A failure, such as an install check or a `sessions` call that fails, or
-  an error, is not a refusal. The chat copy swaps the pane into the
-  terminal's place and shows the failure with **Back to terminal**, as
-  Chat does.
-
-`sessions` runs on the session's machine, so the `held` check and the
-host's own startup check cover a remote session too. The Chat button stays
-the manual way back.
+**No chat by itself.** When Claude Code ends in a terminal, by `/exit` or
+any other way, the terminal stays in its pane at its shell prompt, and no
+copy opens a chat for it, however long the shell stays. **Continue in
+chat** is the way back. A pane opened with an older agent-chat build can
+still split a chat pane beside the terminal by itself, with `"auto": true`
+in its `agent-chat.takeover` entry, until Herdr restarts. The chat copy
+closes such a pane at once, with no notice and no swap, drops the
+terminal's `agent-chat.taking` entry, and starts, types and lists nothing.
 
 **Resume, from another mod.** Another mod writes `agent-chat.resume` in the
 same shape as `agent-chat.switch` and runs the app command
@@ -2835,18 +2772,15 @@ the session, starts nothing and gives a notice.
 | Name | Value | What it bounds |
 |---|---|---|
 | switch hand-off | 10 s | Age of an `agent-chat.switch`, `agent-chat.resume` or `agent-chat.takeover` entry, past which a copy takes it as no request |
-| switch run | 120 s | Age of an `agent-chat.switching`, `agent-chat.taking` or `agent-chat.declined` entry, past which a switch no longer counts as running |
+| switch run | 120 s | Age of an `agent-chat.switching` or `agent-chat.taking` entry, past which a switch no longer counts as running |
 | held wait | 5 s | Wait, after Claude Code reads `gone`, for `sessions` to list the session as no longer held |
 | held step | 250 ms | Time between two `sessions` calls in the held wait |
-| taking linger | 3 s | Time a refused or failed Chat pane keeps its terminal's `agent-chat.taking` entry after it marks `agent-chat.declined` |
 | end wait | 30 s | Wait for the host to end after the switch's `stop` |
 | gone probe | 5 s | `exec` timeout of the probe that looks for the host's pid |
 | show wait | 10 s | Wait for the new terminal to show in Herdr's pane list |
 | Claude wait | 20 s | Wait for Claude Code to run in the new terminal |
 | taken step | 1 s | Time between two `sessions` reads while the Claude wait cannot confirm Claude Code |
 | exit wait | 30 s | Wait for Claude Code to exit after the send of `/exit` returns |
-| take-back step | 1 s | Time between two reads of a switch terminal by its header copy or the block copy |
-| probe limit | 5 s | Wait for one `hc get` read of a switch terminal's foreground, at which Herdr ends it and the copy reads again |
 
 While a switch of the session runs, or a terminal holds the session,
 Resume and New chat start nothing.

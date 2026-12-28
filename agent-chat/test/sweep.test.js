@@ -4,7 +4,8 @@ import * as chatCopy from "../mods/agent-chat/sweep.js";
 import * as headerCopy from "../mods/agent-chat-pane/sweep.js";
 import { HOSTED_KEY, SWITCHING_KEY, SWITCHING_MS, TAKING_KEY } from "../mods/agent-chat/switch.js";
 import { DRAFTS_KEY } from "../mods/agent-chat/open.js";
-import { SESSION_LABEL, SWITCH_LABEL } from "../mods/agent-chat-pane/pair.js";
+import { SESSION_LABEL } from "../mods/agent-chat-pane/pair.js";
+import { SWITCH_LABEL } from "../mods/agent-chat/continue.js";
 
 const A = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const B = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";

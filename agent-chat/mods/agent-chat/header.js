@@ -98,7 +98,7 @@ export function createHeader(io, own = null) {
   function act(p, record, live) {
     const offered = controlsOf(p, io.shared(HOSTED_KEY), io.terminals()).find((control) => control.action === record.action);
     if (!offered || !claim(p.pane, record.id, live)) return;
-    if (offered === CHAT) takeTerminal(p, io, false).catch((error) => io.notify(`Herdr could not open a chat pane: ${said(error)}`));
+    if (offered === CHAT) takeTerminal(p, io).catch((error) => io.notify(`Herdr could not open a chat pane: ${said(error)}`));
     if (offered === TERMINAL) terminalInPlace(p.pane);
   }
 

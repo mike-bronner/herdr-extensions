@@ -62,6 +62,59 @@ export async function shellStays(terminal, hc) {
   return Number.isInteger(core?.pid) && Number.isInteger(core.foreground?.pid) && core.pid !== core.foreground.pid;
 }
 
+const SHELL = /^-?(?:(?:ba|z|da|k|tc|c|fi)?sh|nu)$/;
+const baseName = (name) => (text(name) ? name.slice(name.lastIndexOf("/") + 1) : "");
+
+const SHELL_FLAG = /^(?:-[il]+|--login|--interactive)$/;
+const bareShell = (argv) => Array.isArray(argv) && argv.length > 0 && argv.every(text) && SHELL.test(baseName(argv[0])) && argv.slice(1).every((flag) => SHELL_FLAG.test(flag));
+const machinePart = (address) => address.slice(0, address.lastIndexOf("/") + 1);
+const localPart = (address) => address.slice(address.lastIndexOf("/") + 1);
+const PARENT_HOPS = 32;
+
+async function readCore(hc, terminal) {
+  const result = await hcGet(hc, terminal);
+  return result?.code === 0 ? parse(result.stdout) : null;
+}
+
+async function anyDescendant(terminal, terminals, hc) {
+  if (!Array.isArray(terminals)) return true;
+  const prefix = machinePart(terminal);
+  const own = localPart(terminal);
+  const parents = new Map();
+  const parentOf = async (address) => {
+    if (!parents.has(address)) {
+      const core = await readCore(hc, address);
+      parents.set(address, core && (core.parent === null || text(core.parent)) ? core.parent : undefined);
+    }
+    return parents.get(address);
+  };
+  for (const entry of terminals) {
+    const address = entry?.address;
+    if (!text(address) || address === terminal || machinePart(address) !== prefix || (typeof entry.state === "string" && entry.state !== "live")) continue;
+    let at = address;
+    let ended = false;
+    for (let hops = 0; hops < PARENT_HOPS && !ended; hops += 1) {
+      const parent = await parentOf(at);
+      if (parent === undefined || localPart(parent ?? "") === own) return true;
+      if (parent === null) ended = true;
+      else at = prefix + localPart(parent);
+    }
+    if (!ended) return true;
+  }
+  return false;
+}
+
+export async function shellIdle(terminal, machine, io) {
+  if (!text(terminal)) return false;
+  const core = await readCore(io.hc, terminal);
+  const front = core?.foreground;
+  if (core?.state !== "live" || !Number.isInteger(core.pid) || core.pid <= 1 || front?.pid !== core.pid || !bareShell(front.argv)) return false;
+  if (core.labels === null || typeof core.labels !== "object" || Array.isArray(core.labels) || !(core.parent === null || text(core.parent))) return false;
+  if (await anyDescendant(terminal, io.terminals(), io.hc)) return false;
+  const found = await Promise.resolve().then(() => io.exec("pgrep", ["-P", String(core.pid)], { on: machine, timeout: TAIL_TIMEOUT_MS })).catch(() => null);
+  return found?.code === 1 && String(found.stdout ?? "").trim() === "";
+}
+
 export const MISE_WAIT_MS = 5000;
 
 function accountDirs(cwd, wait, others = false) {
