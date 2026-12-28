@@ -155,6 +155,8 @@ export default class CloseTab extends View {
     const still = await idle(where, on, panes(), terminals());
     const started = terminals().filter((t) => t.state === "live" && quiet.has(t.address) && !still.has(t.address));
     if (started.length) return `The worktree stays, because ${started.map((t) => describe(t, spaces())).join(", ")} started a program.`;
+    const late = this.using(where, still);
+    if (late.length) return `The worktree stays, because ${late.join(", ")} uses it.`;
     const space = spaces().find((s) => s.id === this.spaceId);
     const chats = space ? hosts(space, panes(), terminals(), shared(HOSTED)).map((h) => h.address) : [];
     const ends = [...chats, ...[...still].filter((a) => quiet.has(a))];

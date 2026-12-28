@@ -1,7 +1,7 @@
 import { test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +32,7 @@ const element = `const el = (kind, arg) => {
   } });
   return e;
 };`;
-const HERDR = ["run", "props", "closeOverlay", "openOverlay", "theme", "spaces", "panes", "terminals", "focused", "checking", "notify", "home", "exec", "keys", "window", "shared"];
+const HERDR = ["run", "props", "closeOverlay", "openOverlay", "theme", "spaces", "panes", "terminals", "focused", "checking", "notify", "home", "exec", "keys", "window", "shared", "hc"];
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path); export const uniform_list = (id, count, key, rows) => { const e = el('uniform_list', id); e.ids.push(id); e.count = count; e.rows = rows; return e; };`,
   "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex'); export const Scrollbar = { vertical: (id) => el('scrollbar', id) };`,
@@ -86,7 +86,7 @@ function reset({ folder, machine = null, tabs = 1, extra = [] } = {}) {
         host.onSpaceClose?.();
         setTimeout(() => { for (const t of live) if (t.address === `${at}t1`) t.state = "finished"; }, 120);
       }
-      if (name === "terminal.kill") setTimeout(() => { for (const t of live) if (t.address === args.terminal) t.state = "finished"; }, 60);
+      if (name === "terminal.kill" && !host.stuck?.includes(args.terminal)) setTimeout(() => { for (const t of live) if (t.address === args.terminal) t.state = "finished"; }, host.killDelay ?? 60);
     },
     props: () => ({ overlay: "o1", tab: `${at}tab1` }),
     closeOverlay: (id) => closed.push(id),
@@ -100,6 +100,14 @@ function reset({ folder, machine = null, tabs = 1, extra = [] } = {}) {
     window: () => ({ platform: "macos" }),
     store: {},
     shared: (k) => host.store[k] ?? null,
+    gets: [],
+    hc: async (args) => {
+      if (args[0] !== "get") return { code: 2, stdout: "", stderr: "unexpected" };
+      const address = args[args.length - 1];
+      host.gets.push(address);
+      const t = (host.records ?? live).find((x) => x.address === address);
+      return t ? { code: 0, stdout: JSON.stringify({ labels: {}, parent: null, ...t }), stderr: "" } : { code: 1, stdout: "", stderr: "no such terminal" };
+    },
     exec: (cmd, args, opts) => {
       calls.push({ args, on: opts.on, terminals: live.map((t) => t.state) });
       return new Promise((resolve, reject) => execFile(cmd, args, { cwd: opts.cwd, encoding: "utf8" }, (error, stdout, stderr) => {
@@ -823,10 +831,10 @@ test("a new ignored file that no shown line covers asks again, in a folder shown
 const SESSION = "11111111-2222-4333-8444-555555555555";
 const OTHER_SESSION = "66666666-7777-4888-9999-aaaaaaaaaaaa";
 const processes = [];
-after(() => { for (const p of processes) try { process.kill(-p.pid, "SIGKILL"); } catch {} });
+after(() => { for (const p of processes) { try { process.kill(-p.pid, "SIGKILL"); } catch {} p.stdin?.destroy(); } });
 
-async function quietShell() {
-  const p = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
+function quietShell() {
+  const p = spawn("sh", [], { stdio: ["pipe", "ignore", "ignore"], detached: true });
   processes.push(p);
   return p.pid;
 }
@@ -841,8 +849,10 @@ async function busyShell() {
   throw new Error("no child process appeared");
 }
 
+const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
+
 const shellAt = (address, cwd, pid, extra = {}) => ({
-  address, state: "live", cwd, pid,
+  address, state: "live", cwd, pid, parent: null, argv: ["/bin/zsh", "-l"],
   labels: { "herdr.seen": "2", where: "the-index / 1" },
   foreground: { pid, name: "zsh", argv: ["-zsh"], cwd },
   program: { key: "shell", name: "zsh", shell: true },
@@ -850,12 +860,18 @@ const shellAt = (address, cwd, pid, extra = {}) => ({
 });
 
 const hostAt = (address, cwd, session, extra = {}) => ({
-  address, state: "live", cwd, pid: 4_000_000,
+  address, state: "live", cwd, pid: 4_000_000, parent: null, argv: ["node", "host.mjs"],
   labels: { "agent-chat.session": session },
   foreground: { pid: 4_000_000, name: "node", argv: ["node", "host.mjs"], cwd },
   program: { key: "node", name: "Node.js", shell: false },
   status: "idle",
   ...extra,
+});
+
+const agentAt = (address, cwd, parent) => ({
+  address, state: "live", cwd, pid: 4_200_000, parent, argv: ["claude"],
+  labels: {}, foreground: { pid: 4_200_000, name: "claude", argv: ["claude"], cwd },
+  program: { key: "claude", name: "Claude Code", shell: false },
 });
 
 function chatPane(pane, tab, session, machine = null) {
@@ -864,14 +880,30 @@ function chatPane(pane, tab, session, machine = null) {
   host.store["agent-chat.hosted"] = { ...(host.store["agent-chat.hosted"] ?? {}), [pane]: { session, machine } };
 }
 
+function psGives(answer) {
+  const real = host.exec;
+  host.exec = (cmd, args, opts) => (cmd === "ps" ? answer(args, opts) : real(cmd, args, opts));
+}
+
 const kills = () => commands.filter(([name]) => name === "terminal.kill").map(([, args]) => args.terminal).sort();
 const reason = (dialog, cx) => texts(dialog.render(cx)).join("\n");
 
-test("the closing space's chat host and an idle hidden shell leave the delete choice, and the delete ends both before the worktree goes", async () => {
+async function keeps(wt, names) {
+  const { dialog, cx } = await open();
+  assert.ok(!clickable(dialog.render(cx)).includes("delete"));
+  for (const name of names) assert.match(reason(dialog, cx), name);
+  dialog.press("delete", cx);
+  await settle(cx);
+  assert.deepEqual(commands, []);
+  assert.ok(existsSync(wt));
+}
+
+test("the closing space's chat host and an idle hidden shell leave the delete choice, and the delete waits for both to end, even when they stop after the space's own terminal", async () => {
   const { main, wt } = repo();
   reset({ folder: wt });
+  host.killDelay = 400;
   chatPane("p2", "tab1", SESSION);
-  live.push(hostAt("t3", wt, SESSION), shellAt("t5", wt, await quietShell()));
+  live.push(hostAt("t3", wt, SESSION), shellAt("t5", wt, quietShell()));
   const { dialog, cx } = await open();
   assert.ok(clickable(dialog.render(cx)).includes("delete"));
   click(dialog, cx, "delete");
@@ -879,7 +911,7 @@ test("the closing space's chat host and an idle hidden shell leave the delete ch
   assert.equal(commands[0][0], "space.close");
   assert.deepEqual(kills(), ["t3", "t5"]);
   assert.equal(removes().length, 1);
-  assert.ok(removes()[0].terminals.every((state) => state === "finished"));
+  assert.deepEqual(removes()[0].terminals, ["finished", "finished", "finished"]);
   assert.ok(!existsSync(wt));
   assert.ok(!listed(main).includes(wt));
 });
@@ -888,7 +920,7 @@ test("Cancel and plain Close end no chat host and no hidden shell", async () => 
   const { wt } = repo();
   reset({ folder: wt });
   chatPane("p2", "tab1", SESSION);
-  live.push(hostAt("t3", wt, SESSION), shellAt("t5", wt, await quietShell()));
+  live.push(hostAt("t3", wt, SESSION), shellAt("t5", wt, quietShell()));
   let { dialog, cx } = await open();
   key(dialog, cx, "escape");
   ({ dialog, cx } = await open());
@@ -898,46 +930,125 @@ test("Cancel and plain Close end no chat host and no hidden shell", async () => 
   assert.ok(live.every((t) => t.state === "live"));
 });
 
-test("a hidden shell with a child process, a hidden program, and a shell whose processes cannot be read keep the worktree, each named", async () => {
+test("the idle facts come from a fresh read of each terminal, not from the terminal list alone", async () => {
+  const { wt } = repo();
+  reset({ folder: wt });
+  const full = shellAt("t5", wt, quietShell());
+  live.push({ address: "t5", state: "live", cwd: wt });
+  host.records = [...live.slice(0, 1), full];
+  let { dialog, cx } = await open();
+  assert.ok(host.gets.includes("t5"));
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(kills(), ["t5"]);
+  assert.ok(!existsSync(wt));
+
+  const again = repo();
+  reset({ folder: again.wt });
+  live.push(shellAt("t5", again.wt, quietShell()));
+  host.records = live.slice(0, 1);
+  await keeps(again.wt, [/t5/]);
+});
+
+test("hidden shells that are not a bare idle shell keep the worktree and are named, and none is ended", async () => {
   const cases = [
-    async (wt) => ({ t: shellAt("t5", wt, await busyShell()), name: /the-index \/ 1/ }),
-    async (wt) => ({ t: shellAt("t5", wt, 4_100_000, { foreground: { pid: 4_100_001, name: "nvim", argv: ["nvim"], cwd: wt }, program: { key: "nvim", name: "Neovim", shell: false } }), name: /Neovim/ }),
-    async (wt) => ({ t: shellAt("t5", wt, undefined), name: /zsh/ }),
-    async (wt) => ({ t: shellAt("t5", wt, await quietShell(), { parent: "t40" }), name: /zsh/ }),
-    async (wt) => ({ t: shellAt("t5", wt, await quietShell()), name: /zsh/, broken: true }),
+    async (wt) => shellAt("t5", wt, await busyShell()),
+    async (wt) => shellAt("t5", wt, 4_100_000, { foreground: { pid: 4_100_001, name: "nvim", argv: ["nvim"], cwd: wt }, program: { key: "nvim", name: "Neovim", shell: false } }),
+    async (wt) => shellAt("t5", wt, undefined),
+    async (wt) => shellAt("t5", wt, quietShell(), { parent: "t40" }),
+    async (wt) => shellAt("t5", wt, deadPid()),
+    async (wt) => { const pid = quietShell(); return shellAt("t5", wt, pid, { argv: ["bash", "job.sh"], foreground: { pid, name: "bash", argv: ["bash", "job.sh"], cwd: wt } }); },
+    async (wt) => { const pid = quietShell(); return shellAt("t5", wt, pid, { argv: ["/bin/zsh", "-lc", "read x"], foreground: { pid, name: "zsh", argv: ["/bin/zsh", "-lc", "read x"], cwd: wt } }); },
+    async (wt) => { const pid = quietShell(); return shellAt("t5", wt, pid, { argv: ["zsh", "-ic", "wait"], foreground: { pid, name: "zsh", argv: ["zsh", "-ic", "wait"], cwd: wt } }); },
   ];
   for (const make of cases) {
     const { wt } = repo();
     reset({ folder: wt });
-    const { t, name, broken } = await make(wt);
-    live.push(t);
-    if (broken) {
-      const real = host.exec;
-      host.exec = (cmd, args, opts) => (cmd === "pgrep" ? Promise.reject(new Error("no pgrep")) : real(cmd, args, opts));
-    }
-    const { dialog, cx } = await open();
-    assert.ok(!clickable(dialog.render(cx)).includes("delete"));
-    assert.match(reason(dialog, cx), name);
-    assert.match(reason(dialog, cx), /t5/);
-    dialog.press("delete", cx);
-    await settle(cx);
-    assert.deepEqual(commands, []);
-    assert.ok(existsSync(wt));
+    live.push(await make(wt));
+    await keeps(wt, [/t5/, /zsh|Neovim/]);
   }
+});
+
+test("a process table that cannot be read, or that shows another process on the shell's terminal, keeps the worktree", async () => {
+  const answers = [
+    () => Promise.reject(new Error("no ps")),
+    () => Promise.resolve({ code: 1, stdout: "", stderr: "failed" }),
+    () => Promise.resolve({ code: 2, stdout: "", stderr: "failed" }),
+    (pid) => Promise.resolve({ code: 0, stdout: ` ${pid} 1 ttys009 -zsh\n 9001 1 ttys009 sleep\n`, stderr: "" }),
+    (pid) => Promise.resolve({ code: 0, stdout: ` ${pid} 1 ttys009 /usr/bin/python3\n`, stderr: "" }),
+  ];
+  for (const answer of answers) {
+    const { wt } = repo();
+    reset({ folder: wt });
+    const pid = quietShell();
+    live.push(shellAt("t5", wt, pid));
+    psGives(() => answer(pid));
+    await keeps(wt, [/t5/]);
+  }
+
+  const { wt } = repo();
+  reset({ folder: wt });
+  live.push(shellAt("t5", wt, 9000));
+  psGives(() => Promise.resolve({ code: 0, stdout: " 9000 1 ttys009 -zsh\n 9001 1 ttys010 sleep\n", stderr: "" }));
+  const { dialog, cx } = await open();
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(kills(), ["t5"]);
+});
+
+test("an idle shell or a chat host with a live Herdr sub-agent outside the worktree keeps it and names the sub-agent", async () => {
+  const { root, wt } = repo();
+  reset({ folder: wt });
+  live.push(shellAt("t5", wt, quietShell()), agentAt("t9", root, "t5"));
+  await keeps(wt, [/t9/, /Claude Code/]);
+
+  reset({ folder: wt });
+  chatPane("p2", "tab1", SESSION);
+  live.push(hostAt("t3", wt, SESSION), agentAt("t9", root, "t3"));
+  await keeps(wt, [/t9/, /Claude Code/]);
+});
+
+test("an ended hidden shell that never stops keeps the worktree, with the reason", async () => {
+  const { wt } = repo();
+  reset({ folder: wt });
+  live.push(shellAt("t5", wt, quietShell()));
+  host.stuck = ["t5"];
+  const { dialog, cx } = await open();
+  let clock = Date.now();
+  const realNow = Date.now;
+  Date.now = () => clock;
+  cx.sleep = async () => { clock += 1000; };
+  try {
+    click(dialog, cx, "delete");
+    await settle(cx);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.deepEqual(kills(), ["t5"]);
+  assert.deepEqual(removes(), []);
+  assert.ok(existsSync(wt));
+  assert.ok(dialog.error);
+  assert.ok(texts(dialog.render(cx)).includes(dialog.error));
+});
+
+test("an idle shell that another space's pane shows is neither ended nor offered for the delete", async () => {
+  const { wt } = repo();
+  const other = { space: { id: "s2", name: "review", machine: null, tabs: [{ id: "tab9" }] }, panes: [{ pane: "p9", tab: "tab9", terminal: "t5", cwd: wt }] };
+  reset({ folder: wt, extra: [other] });
+  live.push(shellAt("t5", wt, quietShell()));
+  await keeps(wt, [/review/]);
 });
 
 test("a hidden idle shell labelled to another space keeps the worktree and names that space, and one outside the worktree is never ended", async () => {
   const { root, wt } = repo();
   const other = { space: { id: "s2", name: "review", machine: null, tabs: [{ id: "tab9" }] }, panes: [] };
   reset({ folder: wt, extra: [other] });
-  live.push(shellAt("t5", wt, await quietShell(), { labels: { "herdr.space": "s2" } }));
-  let { dialog, cx } = await open();
-  assert.ok(!clickable(dialog.render(cx)).includes("delete"));
-  assert.match(reason(dialog, cx), /review/);
+  live.push(shellAt("t5", wt, quietShell(), { labels: { "herdr.space": "s2" } }));
+  await keeps(wt, [/review/]);
 
   reset({ folder: wt });
-  live.push(shellAt("t6", root, await quietShell()));
-  ({ dialog, cx } = await open());
+  live.push(shellAt("t6", root, quietShell()));
+  const { dialog, cx } = await open();
   click(dialog, cx, "delete");
   await settle(cx);
   assert.deepEqual(kills(), []);
@@ -950,27 +1061,17 @@ test("a chat shown in another space, a chat with no pane, and a chat this space 
   reset({ folder: wt, extra: [other] });
   chatPane("p9", "tab9", SESSION);
   live.push(hostAt("t3", wt, SESSION));
-  let { dialog, cx } = await open();
-  assert.ok(!clickable(dialog.render(cx)).includes("delete"));
-  assert.match(reason(dialog, cx), /review/);
+  await keeps(wt, [/review/]);
 
   reset({ folder: wt });
   live.push(hostAt("t3", wt, SESSION, { report: { title: "Parser cleanup" } }));
-  ({ dialog, cx } = await open());
-  assert.ok(!clickable(dialog.render(cx)).includes("delete"));
-  assert.match(reason(dialog, cx), /Parser cleanup/);
+  await keeps(wt, [/Parser cleanup/]);
 
   reset({ folder: wt, extra: [other] });
   chatPane("p2", "tab1", SESSION);
   chatPane("p9", "tab9", SESSION);
   live.push(hostAt("t3", wt, SESSION));
-  ({ dialog, cx } = await open());
-  assert.ok(!clickable(dialog.render(cx)).includes("delete"));
-  assert.match(reason(dialog, cx), /review/);
-  dialog.press("delete", cx);
-  await settle(cx);
-  assert.deepEqual(commands, []);
-  assert.ok(existsSync(wt));
+  await keeps(wt, [/review/]);
 });
 
 test("a chat record for another session or a malformed record does not let this space's chat claim a host", async () => {
@@ -980,16 +1081,14 @@ test("a chat record for another session or a malformed record does not let this 
     chatPane("p2", "tab1", SESSION);
     host.store["agent-chat.hosted"] = hosted;
     live.push(hostAt("t3", wt, SESSION));
-    const { dialog, cx } = await open();
-    assert.ok(!clickable(dialog.render(cx)).includes("delete"));
-    assert.match(reason(dialog, cx), /t3/);
+    await keeps(wt, [/t3/]);
   }
 });
 
 test("a hidden shell that starts a program after the dialog opened is not ended, and the worktree stays with a reason", async () => {
   const { wt } = repo();
   reset({ folder: wt });
-  const shell = shellAt("t5", wt, await quietShell());
+  const shell = shellAt("t5", wt, quietShell());
   live.push(shell);
   let { dialog, cx } = await open();
   assert.ok(clickable(dialog.render(cx)).includes("delete"));
@@ -1003,19 +1102,17 @@ test("a hidden shell that starts a program after the dialog opened is not ended,
   assert.match(dialog.error, /Neovim/);
 
   reset({ folder: wt });
-  const late = shellAt("t5", wt, await quietShell());
+  const late = shellAt("t5", wt, quietShell());
   live.push(late);
   ({ dialog, cx } = await open());
   const real = host.exec;
-  let pressed = false;
   host.exec = (cmd, args, opts) => {
-    if (pressed && args.includes("status")) {
+    if (args.includes("status")) {
       late.foreground = { pid: late.pid + 1, name: "nvim", argv: ["nvim"], cwd: wt };
       late.program = { key: "nvim", name: "Neovim", shell: false };
     }
     return real(cmd, args, opts);
   };
-  pressed = true;
   click(dialog, cx, "delete");
   await settle(cx);
   assert.deepEqual(commands, []);
@@ -1045,17 +1142,20 @@ test("a chat of the closing space that is still working is stated before the del
   for (const status of ["working", "blocked"]) assert.ok(lines[status].some((line) => !lines.idle.includes(line)), status);
 });
 
-test("on another machine the chat host and idle shells are found and ended there, and a terminal on this computer in the same folder is left alone", async () => {
+test("on another machine the chat host and idle shells are read and ended there, with a host of the same session on this computer listed first and left alone", async () => {
   const { main, wt } = repo();
   reset({ folder: wt, machine: "vps" });
   chatPane("p2", "vps/tab1", SESSION, "vps");
-  live.push(hostAt("vps/t3", wt, SESSION), shellAt("vps/t5", wt, await quietShell()), shellAt("t6", wt, await quietShell()), hostAt("t7", wt, SESSION));
+  live.unshift(hostAt("t7", wt, SESSION));
+  live.push(shellAt("t6", wt, quietShell()), hostAt("vps/t3", wt, SESSION), shellAt("vps/t5", wt, quietShell()));
   const { dialog, cx } = await open();
   assert.ok(clickable(dialog.render(cx)).includes("delete"));
   click(dialog, cx, "delete");
   await settle(cx);
-  assert.ok(calls.some((c) => c.args[0] === "-P"));
+  assert.ok(calls.some((c) => c.args[0] === "-A"));
   assert.ok(calls.every((c) => c.on === "vps"));
+  assert.ok(host.gets.includes("vps/t5") && !host.gets.includes("t6"));
   assert.deepEqual(kills(), ["vps/t3", "vps/t5"]);
+  assert.equal(live[0].state, "live");
   assert.ok(!listed(main).includes(wt));
 });

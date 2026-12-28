@@ -1,4 +1,4 @@
-import { exec } from "herdr";
+import { exec, hc } from "herdr";
 
 const CHECK = 8_000;
 const SHOWN = 100;
@@ -193,27 +193,72 @@ export function own(space, paneList, terminalList, hosted) {
   for (const t of terminalList) {
     if (machineOf(t.address) === machine && t.labels?.["herdr.space"] === local(space.id)) mine.add(t.address);
   }
-  for (const host of hosts(space, paneList, terminalList, hosted)) mine.add(host.address);
   for (let grew = true; grew;) {
     grew = false;
     for (const t of terminalList) {
       if (t.parent && mine.has(t.parent) && !mine.has(t.address)) { mine.add(t.address); grew = true; }
     }
   }
+  for (const host of hosts(space, paneList, terminalList, hosted)) mine.add(host.address);
   return mine;
 }
 
+export function descendants(address, terminalList) {
+  const found = new Map();
+  for (let from = [address]; from.length;) {
+    const next = terminalList.filter((t) => t.state === "live" && t.parent && from.includes(t.parent) && !found.has(t.address) && t.address !== address);
+    for (const t of next) found.set(t.address, t);
+    from = next.map((t) => t.address);
+  }
+  return [...found.values()];
+}
+
 const base = (name) => (typeof name === "string" ? name.slice(name.lastIndexOf("/") + 1) : "");
-const shell = (t) => Number.isInteger(t.pid) && t.foreground?.pid === t.pid && SHELL.test(base(t.foreground.name)) && !(t.foreground.argv ?? []).includes("-c");
+const FLAG = /^(?:-[il]+|--login|--interactive)$/;
+const bare = (argv) => Array.isArray(argv) && argv.length > 0 && SHELL.test(base(argv[0])) && argv.slice(1).every((a) => FLAG.test(a));
+const shell = (t) => Number.isInteger(t?.pid) && t.pid > 1 && t.foreground?.pid === t.pid && bare(t.argv) && bare(t.foreground.argv);
+
+async function fresh(address) {
+  try {
+    const r = await hc(["get", "--json", address]);
+    const doc = r?.code === 0 ? JSON.parse(r.stdout) : null;
+    const known = doc !== null && typeof doc === "object" && (doc.address === address || doc.address === local(address));
+    return known ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+async function processes(machine) {
+  const r = await exec("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "tty=", "-o", "comm="], { on: machine, timeout: CHECK }).catch(() => null);
+  if (r?.code !== 0) return null;
+  return lines(r.stdout).map((line) => {
+    const [pid, ppid, tty, ...comm] = line.trim().split(/\s+/);
+    return { pid: Number(pid), ppid: Number(ppid), tty, comm: comm.join(" ") };
+  });
+}
+
+const NO_TTY = new Set(["?", "??", "-", ""]);
+
+function alone(pid, table) {
+  const own = table.find((p) => p.pid === pid);
+  if (!own || !SHELL.test(base(own.comm))) return false;
+  return !table.some((p) => p.pid !== pid && (p.ppid === pid || (!NO_TTY.has(own.tty) && p.tty === own.tty)));
+}
 
 export async function idle(top, machine, paneList, terminalList) {
+  const on = machine ?? null;
   const shown = new Set(paneList.map((p) => p.terminal).filter(Boolean));
   const found = new Set();
+  let table;
   for (const t of terminalList) {
-    if (t.state !== "live" || machineOf(t.address) !== (machine ?? null) || shown.has(t.address) || t.parent || t.labels?.["herdr.space"] || t.labels?.[SESSION]) continue;
-    if (!inside(t.cwd, top) || !inside(t.foreground?.cwd, top) || !shell(t)) continue;
-    const r = await exec("pgrep", ["-P", String(t.pid)], { on: machine ?? null, timeout: CHECK }).catch(() => null);
-    if (r?.code === 1 && !(r.stdout ?? "").trim()) found.add(t.address);
+    if (t.state !== "live" || machineOf(t.address) !== on || shown.has(t.address) || !inside(t.cwd, top) || descendants(t.address, terminalList).length) continue;
+    const doc = await fresh(t.address);
+    const labels = doc?.labels;
+    if (!doc || doc.state !== "live" || labels === null || typeof labels !== "object" || labels["herdr.space"] || labels[SESSION] || doc.parent !== null) continue;
+    if (!inside(doc.cwd, top) || !inside(doc.foreground?.cwd, top) || !shell(doc)) continue;
+    table ??= await processes(on);
+    if (table && alone(doc.pid, table)) found.add(t.address);
   }
   return found;
 }
@@ -221,7 +266,7 @@ export async function idle(top, machine, paneList, terminalList) {
 export function describe(t, spaceList = []) {
   const label = t.labels ?? {};
   const where = label.where ? ` from ${label.where}` : "";
-  const at = ` (${t.address})`;
+  const at = ` (${t.address}${t.parent ? `, started by ${t.parent}` : ""})`;
   if (label[SESSION]) return `a chat with no open pane${t.report?.title ? `, ${t.report.title},` : ""}${at}`;
   const machine = machineOf(t.address);
   const s = label["herdr.space"] && spaceList.find((x) => (x.machine ?? null) === machine && local(x.id) === label["herdr.space"]);
@@ -250,8 +295,13 @@ export function users(top, space, { spaces: spaceList, panes: paneList, terminal
     names.add(`the chat in space ${spaceOf.get(pane.tab).name}`);
     told.add(host.address);
   }
+  for (const host of hosts(space, paneList, terminalList, hosted)) {
+    for (const d of descendants(host.address, terminalList)) names.add(describe(d, spaceList));
+  }
   for (const t of terminalList) {
-    if (t.state === "live" && !mine.has(t.address) && !told.has(t.address) && !quiet.has(t.address) && machineOf(t.address) === machine && inside(t.cwd, top)) names.add(describe(t, spaceList));
+    if (t.state !== "live" || mine.has(t.address) || told.has(t.address) || quiet.has(t.address) || machineOf(t.address) !== machine || !inside(t.cwd, top)) continue;
+    names.add(describe(t, spaceList));
+    for (const d of descendants(t.address, terminalList)) if (!mine.has(d.address)) names.add(describe(d, spaceList));
   }
   return [...names];
 }
