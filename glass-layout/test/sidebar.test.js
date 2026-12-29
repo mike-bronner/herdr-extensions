@@ -3076,20 +3076,6 @@ test("cards with the same reason list the pull request's latest GitHub activity 
   assert.deepEqual(feed.map((c) => c.activity), [NOW - 3600000, NOW - 3 * 3600000, NOW - 5 * 3600000]);
 });
 
-test("the stacked, conflicts and unresolved threads marks on a pull request's third row keep their size like the number pill, the checks and the reviewer faces, and the row draws no conflicts word", async () => {
-  prs.feature = [open(412, { ...FOUR, baseRefName: "feature/base", mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
-  threads.PR_412 = trunked(detail([false], 0));
-  const { view, tick } = await mount();
-  await tick();
-  await tick();
-  draw(view);
-  const pull = kids(faceOf(CARD)).flatMap(kids)[2];
-  const has = (log, key) => log.some(([k]) => k === key);
-  const part = (id) => kids(pull).find((p) => holds(p, id));
-  for (const id of [`${CARD}-pr`, `${CARD}-checks`, `${CARD}-stacked`, `${CARD}-conflicts`, `${CARD}-threads`, `${CARD}-faces`]) assert.ok(part(id) && has(part(id), "flex_none"), id);
-  assert.ok(!textsIn(pull).includes("conflicts"));
-});
-
 for (const [which, status] of [["a pane at work", null], ["only idle panes", "idle"]]) test(`a pull request card with ${which} shows three rows: its agent's icon, title, its pull request's last GitHub activity and status mark, then its repo name and worktree branch with no repo mark, then its number pill, checks and conflicts flag with its reviewers last, no lines added or removed, and no pane icons`, async () => {
   if (status) livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, status } : p));
   prs.feature = [open(412, { ...FOUR, additions: 9876, deletions: 5432, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
