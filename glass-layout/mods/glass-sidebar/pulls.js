@@ -90,11 +90,11 @@ export const ignoredIn = (ignores, pr) => ignores?.get(repoOf(pr?.url)?.toLowerC
 export const sortedChecks = (pr, ignored) => pr.checks === "failing" && Array.isArray(pr.failedChecks) && pr.failedChecks.length > 0 && pr.failedChecks.every(name => ignored?.has(name))
   ? pr.otherChecks ?? null : pr.checks;
 
-const reviewOf = (decision, reviewers, enough) => {
-  if (decision === "APPROVED") return enough === true ? "approved" : null;
+const reviewOf = (decision, reviewers, quorum) => {
+  if (decision === "APPROVED") return quorum === true ? "approved" : null;
   if (Object.hasOwn(DECIDED, decision ?? "")) return DECIDED[decision];
   if (reviewers.some(r => r.state === "changes")) return "changes";
-  return enough === true && reviewers.some(r => r.state === "approved") ? "approved" : null;
+  return quorum === true && reviewers.some(r => r.state === "approved") ? "approved" : null;
 };
 
 const objects = list => whole(list) && list.nodes.every(n => n && typeof n === "object");
@@ -106,13 +106,13 @@ const requiredOf = ref => {
   const counts = [classicOf(ref.branchProtectionRule), updateOf(ref.refUpdateRule), ...rules.nodes.filter(r => r.type === "PULL_REQUEST").map(r => count(r.parameters?.requiredApprovingReviewCount))];
   return counts.includes(null) ? null : Math.max(...counts);
 };
-const enoughOf = (node, broken) => {
+const quorumOf = (node, broken) => {
   const counts = broken ? [null] : [requiredOf(node.baseRef), requiredOf(node.repository?.defaultBranchRef)], required = counts.includes(null) ? null : Math.max(...counts);
   if (required === null) return null;
   if (required === 0) return true;
   return objects(node.pushers) ? node.pushers.nodes.filter(r => r.state === "APPROVED" && r.authorCanPushToRepository === true).length >= required : null;
 };
-export const unsettled = pr => (pr.decision === "APPROVED" || !pr.decision && Array.isArray(pr.reviewers) && pr.reviewers.some(r => r?.state === "approved")) && typeof pr.enough !== "boolean";
+export const unsettled = pr => (pr.decision === "APPROVED" || !pr.decision && Array.isArray(pr.reviewers) && pr.reviewers.some(r => r?.state === "approved")) && typeof pr.quorum !== "boolean";
 
 function reviewersOf(pr, author, opinions) {
   const seen = new Map(), held = new Map();
@@ -135,13 +135,13 @@ const namedIn = list => Array.isArray(list) && list.every(r => Boolean(named(r?.
 
 const decisionOf = decision => Object.hasOwn(DECIDED, decision ?? "") ? decision : null;
 
-function readOne(pr, { opinions, statusCheckRollup, whole, enough = null } = {}) {
+function readOne(pr, { opinions, statusCheckRollup, whole, quorum = null } = {}) {
   if (!pr || !Number.isInteger(pr.number) || pr.number <= 0 || typeof pr.isDraft !== "boolean") return null;
   const { title, reviewDecision, additions, deletions, mergeable, updatedAt } = pr;
   if (!named(title)) return null;
   const author = named(pr.author?.login), reviewers = reviewersOf(pr, author, opinions), updated = Date.parse(updatedAt);
   return {
-    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers, enough), decision: decisionOf(reviewDecision), enough, checks: checksOf(statusCheckRollup, whole?.checks === true), ...failuresOf(statusCheckRollup, whole?.checks === true), wholeReviews: whole?.reviews === true, namedRequests: namedIn(pr.reviewRequests),
+    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers, quorum), decision: decisionOf(reviewDecision), quorum, checks: checksOf(statusCheckRollup, whole?.checks === true), ...failuresOf(statusCheckRollup, whole?.checks === true), wholeReviews: whole?.reviews === true, namedRequests: namedIn(pr.reviewRequests),
     additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING" ? true : mergeable === "MERGEABLE" ? false : null, updated: Number.isFinite(updated) ? updated : null, oid: named(pr.headRefOid),
     author, url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
@@ -188,7 +188,7 @@ function requestedOf(node, me) {
 }
 
 const headed = (node, me, broken = false) => {
-  const pr = readOne(flat(node), node ? { ...extrasOf(node), enough: enoughOf(node, broken) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
+  const pr = readOne(flat(node), node ? { ...extrasOf(node), quorum: quorumOf(node, broken) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
   return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }) };
 };
 
@@ -237,8 +237,8 @@ function cleanPull(pr) {
   return {
     number: pr.number, draft: pr.draft, title: pr.title,
     reviewers: reviewers.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })),
-    review: pr.review === "changes" || (pr.review === "approved" && (decisionOf(pr.decision) === "APPROVED" || pr.enough === true)) ? pr.review : null,
-    decision: decisionOf(pr.decision), enough: typeof pr.enough === "boolean" ? pr.enough : null, checks: CHECKS.includes(pr.checks) ? pr.checks : null, ...failuresIn(pr), wholeReviews: pr.wholeReviews === true, namedRequests: pr.namedRequests === true,
+    review: pr.review === "changes" || (pr.review === "approved" && pr.quorum === true) ? pr.review : null,
+    decision: decisionOf(pr.decision), quorum: typeof pr.quorum === "boolean" ? pr.quorum : null, checks: CHECKS.includes(pr.checks) ? pr.checks : null, ...failuresIn(pr), wholeReviews: pr.wholeReviews === true, namedRequests: pr.namedRequests === true,
     additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null,
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
@@ -290,7 +290,7 @@ const factsOf = (node, broken) => {
   return {
     reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false, namedRequests: reviews ? namedIn(flat(node).reviewRequests) : false,
     checks: broken.has("commits") ? null : checksOf(x.statusCheckRollup, x.whole.checks), ...failuresOf(broken.has("commits") ? null : x.statusCheckRollup, x.whole.checks), updated, oid,
-    enough: enoughOf(node, GATED.some(f => broken.has(f))),
+    quorum: quorumOf(node, GATED.some(f => broken.has(f))),
   };
 };
 const brokenIn = (errors, key) => !Array.isArray(errors) ? new Set()
@@ -321,7 +321,7 @@ export function detailOf(saved, url) {
 
 const reviewersIn = list => Array.isArray(list) && list.every(r => named(r?.name) && STATES.includes(r.state)) ? list.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })) : null;
 const factsIn = facts => facts && typeof facts === "object" && (facts.reviewers === null || reviewersIn(facts.reviewers)) && Number.isFinite(facts.updated) && named(facts.oid)
-  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, enough: typeof facts.enough === "boolean" ? facts.enough : null, updated: facts.updated, oid: facts.oid } : null;
+  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, updated: facts.updated, oid: facts.oid } : null;
 
 const current = (pr, facts) => Boolean(facts) && facts.oid === pr.oid && Number.isFinite(pr.updated) && facts.updated >= pr.updated;
 export const withFacts = (pr, facts) => {
@@ -331,7 +331,7 @@ export const withFacts = (pr, facts) => {
     failedChecks: pr.checks !== "failing" ? facts.failedChecks : Array.isArray(pr.failedChecks) ? [...new Set([...pr.failedChecks, ...facts.failedChecks])] : null,
     otherChecks: facts.otherChecks ?? null,
   };
-  return { ...pr, reviewers, enough: facts.enough ?? null, review: reviewOf(pr.decision, reviewers, facts.enough), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
+  return { ...pr, reviewers, quorum: facts.quorum ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
 };
 
 export class Pulls {
