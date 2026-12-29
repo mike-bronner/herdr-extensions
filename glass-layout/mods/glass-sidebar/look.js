@@ -177,6 +177,15 @@ export function checksMark(t, checks, id) {
 export const diffWords = pr => pr.additions === null || pr.deletions === null ? null : `${pr.additions} lines added, ${pr.deletions} removed`;
 const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 export const threadWords = pr => pr.threads == null ? null : pr.threads ? many(pr.threads, "unresolved thread") : "no unresolved threads";
+export const stacked = pr => Boolean(pr.base && pr.trunk) && pr.base !== pr.trunk;
+export const stackWords = pr => stacked(pr) ? `stacked on ${pr.base}` : null;
+export const CONFLICTS = "has conflicts";
+const PULL_MARK = { stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
+
+export function pullMark(t, kind, words, id) {
+  const [icon, color] = PULL_MARK[kind];
+  return div().id(id).flex_none().accessibility_label(words).child(svg(`mods/glass-sidebar/${icon}.svg`).size(13).flex_none().text_color(t[color]));
+}
 export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(pr.behind, "commit")} behind ${pr.base ?? "base"}` : `up to date with ${pr.base ?? "base"}`;
 export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;
 export const assignedWords = pr => pr.assignees?.length ? `assigned to ${pr.assignees.join(", ")}` : null;
