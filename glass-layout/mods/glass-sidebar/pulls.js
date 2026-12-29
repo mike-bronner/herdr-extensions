@@ -17,7 +17,7 @@ const REVIEWS = "latestReviews(first: 20) { totalCount nodes { author { login } 
 const REQUESTS = "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } ";
 const COMMITS = "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
 const RULES = "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount } refUpdateRule { requiredApprovingReviewCount } rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } } } } ";
-const GATE = `baseRef { ${RULES}} repository { defaultBranchRef { ${RULES}} } `
+const GATE = `baseRef { ${RULES}} repository { defaultBranchRef { ${RULES}} trunk: defaultBranchRef { name } } `
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
 const GATED = ["baseRef", "repository", "pushers"];
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable "
@@ -135,7 +135,7 @@ const namedIn = list => Array.isArray(list) && list.every(r => Boolean(named(r?.
 
 const decisionOf = decision => Object.hasOwn(DECIDED, decision ?? "") ? decision : null;
 
-function readOne(pr, { opinions, statusCheckRollup, whole, quorum = null } = {}) {
+function readOne(pr, { opinions, statusCheckRollup, whole, quorum = null, trunk = null } = {}) {
   if (!pr || !Number.isInteger(pr.number) || pr.number <= 0 || typeof pr.isDraft !== "boolean") return null;
   const { title, reviewDecision, additions, deletions, mergeable, updatedAt } = pr;
   if (!named(title)) return null;
@@ -144,7 +144,7 @@ function readOne(pr, { opinions, statusCheckRollup, whole, quorum = null } = {})
     number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers, quorum), decision: decisionOf(reviewDecision), quorum, checks: checksOf(statusCheckRollup, whole?.checks === true), ...failuresOf(statusCheckRollup, whole?.checks === true), wholeReviews: whole?.reviews === true, namedRequests: namedIn(pr.reviewRequests),
     additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING" ? true : mergeable === "MERGEABLE" ? false : null, updated: Number.isFinite(updated) ? updated : null, oid: named(pr.headRefOid),
     author, url: pullUrl(pr.url, pr.number),
-    id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
+    id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), trunk, fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
     assignees: logins(Array.isArray(pr.assignees) ? pr.assignees.map(a => a?.login) : null),
   };
 }
@@ -187,13 +187,17 @@ function requestedOf(node, me) {
   return request === null ? null : Math.max(request, ready ?? request);
 }
 
+const trunkOf = node => named(node?.repository?.trunk?.name);
 const headed = (node, me, broken = false) => {
-  const pr = readOne(flat(node), node ? { ...extrasOf(node), quorum: quorumOf(node, broken) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
+  const pr = readOne(flat(node), node ? { ...extrasOf(node), quorum: quorumOf(node, broken), trunk: trunkOf(node) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
   return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }) };
 };
 
-const gated = e => Array.isArray(e?.path) && e.path[1] === "nodes" && Number.isInteger(e.path[2]) && GATED.includes(e.path[3]);
-const flawed = answer => Array.isArray(answer?.errors) && answer.errors.some(e => !gated(e));
+const trunkAt = (path, at) => path[at] === "repository" && path[at + 1] === "trunk";
+const noded = e => Array.isArray(e?.path) && e.path[1] === "nodes" && Number.isInteger(e.path[2]);
+const spared = e => noded(e) && trunkAt(e.path, 3);
+const gated = e => noded(e) && GATED.includes(e.path[3]) && !spared(e);
+const flawed = answer => Array.isArray(answer?.errors) && answer.errors.some(e => !gated(e) && !spared(e));
 const gateBroken = (answer, key) => new Set(Array.isArray(answer?.errors) ? answer.errors.filter(e => gated(e) && e.path[0] === key).map(e => e.path[2]) : []);
 const searched = found => Array.isArray(found?.nodes) && count(found.issueCount) !== null;
 const CURSOR = /^[A-Za-z0-9+/=_-]{1,200}$/;
@@ -242,7 +246,7 @@ function cleanPull(pr) {
     additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null,
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
-    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
+    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
   };
 }
 
@@ -290,18 +294,18 @@ const factsOf = (node, broken) => {
   return {
     reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false, namedRequests: reviews ? namedIn(flat(node).reviewRequests) : false,
     checks: broken.has("commits") ? null : checksOf(x.statusCheckRollup, x.whole.checks), ...failuresOf(broken.has("commits") ? null : x.statusCheckRollup, x.whole.checks), updated, oid,
-    quorum: quorumOf(node, GATED.some(f => broken.has(f))),
+    quorum: quorumOf(node, GATED.some(f => broken.has(f))), trunk: trunkOf(node),
   };
 };
 const brokenIn = (errors, key) => !Array.isArray(errors) ? new Set()
   : new Set(errors.flatMap(e => !Array.isArray(e?.path) || !e.path.length ? [""] : e.path[0] !== key ? [] : [e.path.length > 1 ? String(e.path[1]) : ""]));
 
 export function readDetails(text, asked) {
-  const answer = JSON.parse(text), data = answer?.data;
+  const answer = JSON.parse(text), data = answer?.data, errors = Array.isArray(answer?.errors) ? answer.errors.filter(e => !(Array.isArray(e?.path) && trunkAt(e.path, 1))) : answer?.errors;
   if (!data || typeof data !== "object") throw new TypeError("gh did not read pull request details");
   const read = list => Array.isArray(list?.nodes) && list.totalCount === list.nodes.length && list.nodes.every(t => typeof t?.isResolved === "boolean");
   return Object.fromEntries(asked.flatMap((pr, i) => {
-    const node = data[`p${i}`], broken = brokenIn(answer.errors, `p${i}`), threads = node?.reviewThreads, starters = node?.starters;
+    const node = data[`p${i}`], broken = brokenIn(errors, `p${i}`), threads = node?.reviewThreads, starters = node?.starters;
     if (!node || typeof node !== "object") return [];
     if (broken.has("")) return [[pr.url, { threads: null, behind: null, addressed: null, facts: null }]];
     return [[pr.url, {
@@ -321,7 +325,7 @@ export function detailOf(saved, url) {
 
 const reviewersIn = list => Array.isArray(list) && list.every(r => named(r?.name) && STATES.includes(r.state)) ? list.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })) : null;
 const factsIn = facts => facts && typeof facts === "object" && (facts.reviewers === null || reviewersIn(facts.reviewers)) && Number.isFinite(facts.updated) && named(facts.oid)
-  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, updated: facts.updated, oid: facts.oid } : null;
+  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, trunk: named(facts.trunk), updated: facts.updated, oid: facts.oid } : null;
 
 const current = (pr, facts) => Boolean(facts) && facts.oid === pr.oid && Number.isFinite(pr.updated) && facts.updated >= pr.updated;
 export const withFacts = (pr, facts) => {
@@ -331,7 +335,7 @@ export const withFacts = (pr, facts) => {
     failedChecks: pr.checks !== "failing" ? facts.failedChecks : Array.isArray(pr.failedChecks) ? [...new Set([...pr.failedChecks, ...facts.failedChecks])] : null,
     otherChecks: facts.otherChecks ?? null,
   };
-  return { ...pr, reviewers, quorum: facts.quorum ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
+  return { ...pr, reviewers, quorum: facts.quorum ?? null, trunk: facts.trunk ?? pr.trunk ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
 };
 
 export class Pulls {
@@ -365,7 +369,7 @@ export class Pulls {
 const gatedOnly = text => {
   try {
     const errors = JSON.parse(text)?.errors;
-    return Array.isArray(errors) && errors.length > 0 && errors.every(gated);
+    return Array.isArray(errors) && errors.length > 0 && errors.every(e => gated(e) || spared(e));
   } catch {
     return false;
   }

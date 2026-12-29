@@ -69,7 +69,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, Details, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -1067,6 +1067,7 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
 const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", headRefOid: "c0ffee", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
   title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
 const ZERO = "0001-01-01T00:00:00Z";
+const trunked = (n, name = "main") => ({ ...n, updatedAt: new Date(NOW - 3600000).toISOString(), headRefOid: "c0ffee", repository: { trunk: { name } } });
 const asRun = (c) => (!c || typeof c !== "object" ? c : (({ workflowName, startedAt, event, ...rest }) => (rest.__typename === "StatusContext" ? { ...rest, createdAt: startedAt }
   : { ...rest, startedAt: startedAt === ZERO ? null : startedAt, checkSuite: { workflowRun: workflowName || event ? { ...(event && { event }), workflow: { name: workflowName } } : null } }))(c));
 const whole = (list) => (Array.isArray(list) ? { totalCount: list.length, nodes: list } : list);
@@ -3075,8 +3076,9 @@ test("cards with the same reason list the pull request's latest GitHub activity 
   assert.deepEqual(feed.map((c) => c.activity), [NOW - 3600000, NOW - 3 * 3600000, NOW - 5 * 3600000]);
 });
 
-test("on a row short of room, the conflicts word is the one part of a pull request's third row that shortens, while the number pill, the checks and the reviewer faces keep their size", async () => {
-  prs.feature = [open(412, { ...FOUR, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
+test("the stacked, conflicts and unresolved threads marks on a pull request's third row keep their size like the number pill, the checks and the reviewer faces, and the row draws no conflicts word", async () => {
+  prs.feature = [open(412, { ...FOUR, baseRefName: "feature/base", mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
+  threads.PR_412 = trunked(detail([false], 0));
   const { view, tick } = await mount();
   await tick();
   await tick();
@@ -3084,9 +3086,8 @@ test("on a row short of room, the conflicts word is the one part of a pull reque
   const pull = kids(faceOf(CARD)).flatMap(kids)[2];
   const has = (log, key) => log.some(([k]) => k === key);
   const part = (id) => kids(pull).find((p) => holds(p, id));
-  assert.deepEqual(kids(pull).filter((p) => has(p, "truncate")).map((p) => p === part(`${CARD}-conflicts`)), [true]);
-  assert.ok(has(part(`${CARD}-conflicts`), "min_w"));
-  for (const id of [`${CARD}-pr`, `${CARD}-checks`, `${CARD}-faces`]) assert.ok(has(part(id), "flex_none"), id);
+  for (const id of [`${CARD}-pr`, `${CARD}-checks`, `${CARD}-stacked`, `${CARD}-conflicts`, `${CARD}-threads`, `${CARD}-faces`]) assert.ok(part(id) && has(part(id), "flex_none"), id);
+  assert.ok(!textsIn(pull).includes("conflicts"));
 });
 
 for (const [which, status] of [["a pane at work", null], ["only idle panes", "idle"]]) test(`a pull request card with ${which} shows three rows: its agent's icon, title, its pull request's last GitHub activity and status mark, then its repo name and worktree branch with no repo mark, then its number pill, checks and conflicts flag with its reviewers last, no lines added or removed, and no pane icons`, async () => {
@@ -11468,7 +11469,7 @@ test("reviews and review requests count as read whole only when GitHub holds no 
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, quorum: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
@@ -12015,7 +12016,7 @@ test("a further page that gh exits 1 on, whose only errors touch the approval re
 test("the search, a further page and the details query ask for the base branch's approval requirement and who can push in the queries they already make", () => {
   for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
     assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \}/);
-    assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \} \}/);
+    assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
   }
   assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{/g).length, 2);
@@ -12266,7 +12267,7 @@ test("both routes that read checks give the same section, and an unknown, errore
 });
 
 test("a saved pull request and saved details keep the failing checks' names and what the other checks say, and a saved value of the wrong shape reads as unknown", () => {
-  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, namedRequests: true, quorum: false, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, namedRequests: true, quorum: false, trunk: "main", updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   const one = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["run-checks"], otherChecks: "running" })] }).mine[0];
   assert.deepEqual([one.failedChecks, one.otherChecks], [["run-checks"], "running"]);
@@ -12459,4 +12460,171 @@ test("closing the list clears the published order, and while Herdr only checks t
   draw(checked);
   checked.close();
   assert.ok(!writes.includes(NEEDS_YOU));
+});
+
+const STACKED_SVG = "mods/glass-sidebar/layers-solid.svg";
+const CONFLICTS_SVG = "mods/glass-sidebar/git-merge-conflict-solid.svg";
+const THREADS_SVG = "mods/glass-sidebar/message-square-warning-solid.svg";
+const markIn = (id, kind) => globalThis.ids.includes(`${id}-${kind}`) ? svgsIn(globalThis.logs.get(`${id}-${kind}`)) : null;
+const STACK_ROUTES = [
+  ["search", (extra) => viaSearch(mine(7, extra))],
+  ["further page", (extra) => readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [mine(7, extra)], pageInfo: { hasNextPage: false } } } }), "mike").list[0]],
+  ["checked out", (extra) => withFacts(readPull(JSON.stringify([open(7, { baseRefName: extra.baseRefName })]), "feature"), viaDetails(mine(7, extra)))],
+];
+const onTrunk = (base, trunk) => ({ baseRefName: base, repository: { ...gate().repository, ...(trunk !== undefined && { trunk }) } });
+
+test("a pull request is stacked when its base is not its repository's default branch, in the search, a further page and the details read of a checked-out one, and is not when the base is the default branch or either name is unknown", () => {
+  for (const [route, read] of STACK_ROUTES) {
+    const pr = read(onTrunk("feature/base", { name: "main" }));
+    assert.deepEqual([pr.base, pr.trunk, stackedPull(pr), stackWords(pr)], ["feature/base", "main", true, "stacked on feature/base"], route);
+    assert.deepEqual([stackedPull(read(onTrunk("main", { name: "main" }))), stackWords(read(onTrunk("main", { name: "main" })))], [false, null], route);
+    for (const trunk of [undefined, null, { name: "" }, { name: 3 }, {}]) {
+      const unknown = read(onTrunk("feature/base", trunk));
+      assert.deepEqual([unknown.trunk, stackedPull(unknown), stackWords(unknown)], [null, false, null], `${route} ${JSON.stringify(trunk)}`);
+    }
+    assert.equal(stackedPull(read(onTrunk("", { name: "main" }))), false, route);
+  }
+  const checkedOut = readPull(JSON.stringify([open(7, { baseRefName: "feature/base" })]), "feature");
+  assert.deepEqual([checkedOut.trunk, stackedPull(checkedOut)], [null, false]);
+});
+
+test("the search, a further page and the details query ask for the default branch's name inside the requests they already make", () => {
+  for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
+    assert.match(query, /\btrunk: defaultBranchRef \{ name \}/);
+    assert.doesNotMatch(query, /\b(mutation|subscription)\b/i);
+  }
+});
+
+test("a saved pull request and saved details keep the default branch name, state saved before it was read draws no stacked mark, and a saved name of the wrong shape reads as unknown", () => {
+  const read = readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, onTrunk("feature/base", { name: "main" }))] } }));
+  assert.equal(searchOf(read).mine[0].trunk, "main");
+  assert.ok(stackedPull(searchOf(read).mine[0]));
+  const old = searchOf({ mine: [saved(7, { base: "feature/base" })] }).mine[0];
+  assert.deepEqual([old.trunk, stackedPull(old)], [null, false]);
+  for (const bad of ["", 3, ["main"], { name: "main" }]) assert.equal(searchOf({ mine: [saved(7, { base: "feature/base", trunk: bad })] }).mine[0].trunk, null, JSON.stringify(bad));
+  assert.equal(pullOf({ [FEATURE_PR]: { ...saved(7), base: "feature/base", trunk: "main" } }, SHOP, "feature").trunk, "main");
+  const facts = { reviewers: [], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW, oid: "c0ffee" };
+  assert.equal(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts.trunk, "main");
+  const { trunk: _, ...before } = facts;
+  assert.equal(detailOf({ [urlOf(7)]: { facts: before } }, urlOf(7)).facts.trunk, null);
+  assert.equal(detailOf({ [urlOf(7)]: { facts: { ...facts, trunk: 3 } } }, urlOf(7)).facts.trunk, null);
+  const local = { ...readPull(JSON.stringify([open(7, { baseRefName: "feature/base" })]), "feature"), updated: NOW };
+  assert.ok(stackedPull(withFacts(local, detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts)));
+  assert.ok(!stackedPull(withFacts(local, detailOf({ [urlOf(7)]: { facts: before } }, urlOf(7)).facts)));
+});
+
+test("an error on the default branch's name leaves its pull request unstacked and every other fact, the approval requirement included, of the search, a further page and the details answer as read", () => {
+  const met = (n) => mine(n, { reviewDecision: null, latestOpinionatedReviews: [RICK], reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")], baseRefName: "feature/base", ...gate({ classic: CLASSIC(1), pushers: [A] }) });
+  const named = (n) => { const one = met(n); return { ...one, repository: { ...one.repository, trunk: { name: "main" } } }; };
+  const facts = (pr) => [pr.reviewers, pr.checks, pr.wholeReviews, pr.namedRequests, pr.quorum, pr.review];
+  for (const path of [["repository", "trunk", "name"], ["repository", "trunk"]]) {
+    const clean = readSearch(answer({ mine: { issueCount: 2, nodes: [named(7), named(8)] } }));
+    const read = readSearch(JSON.stringify({ ...JSON.parse(answer({ mine: { issueCount: 2, nodes: [met(7), named(8)] } })), errors: [{ message: "no", path: ["mine", "nodes", 0, ...path] }] }));
+    assert.deepEqual([clean.mine[0].quorum, clean.mine[0].review, stackedPull(clean.mine[0])], [true, "approved", true], path.join("."));
+    assert.deepEqual(facts(read.mine[0]), facts(clean.mine[0]), path.join("."));
+    assert.deepEqual([read.mine[0].trunk, stackedPull(read.mine[0]), read.mine[1].trunk], [null, false, "main"], path.join("."));
+    const page = readPage(JSON.stringify({ data: { page: { issueCount: 2, nodes: [named(7), met(8)], pageInfo: { hasNextPage: false } } }, errors: [{ path: ["page", "nodes", 1, ...path] }] }), "mike");
+    assert.deepEqual(page.list.map((pr) => [pr.quorum, pr.trunk]), [[true, "main"], [true, null]], path.join("."));
+    const asked = [{ url: urlOf(7) }], plain = readDetails(JSON.stringify({ data: { p0: { ...named(7), reviewThreads: thread(false) } } }), asked);
+    const broken = readDetails(JSON.stringify({ data: { p0: { ...met(7), reviewThreads: thread(false) } }, errors: [{ path: ["p0", ...path] }] }), asked);
+    assert.deepEqual([plain[urlOf(7)].facts.trunk, broken[urlOf(7)].facts.trunk], ["main", null], path.join("."));
+    assert.deepEqual({ ...broken[urlOf(7)], facts: { ...broken[urlOf(7)].facts, trunk: "main" } }, plain[urlOf(7)], path.join("."));
+  }
+  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "nodes", 0, "repository", "trunk"] }, { path: ["mine", "nodes", 0, "commits"] }] })));
+});
+
+test("a search that gh ends with an error only on a default branch's name still draws its pull requests", async () => {
+  found.mine = [mine(7)];
+  globalThis.host.exec = ((real) => async (command, args, options) => {
+    const r = await real(command, args, options);
+    return command === "gh" && args[3] === `query=${QUERY}` ? { ...r, code: 1, stdout: JSON.stringify({ ...JSON.parse(r.stdout), errors: [{ message: "no", path: ["mine", "nodes", 0, "repository", "trunk", "name"] }] }) } : r;
+  })(globalThis.host.exec);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(cardIds().includes(away(7)));
+});
+
+test("a checked-out pull request card shows the stacked mark after the checks once the details read names a default branch other than its base, and its spoken label says it is stacked and on which branch", async () => {
+  prs.feature = [open(412, { baseRefName: "feature/base", statusCheckRollup: [run_("FAILURE")] })];
+  threads.PR_412 = trunked(detail([true], 0));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(markIn(CARD, "stacked"), null);
+  assert.ok(!globalThis.labels.get(CARD).includes("stacked"));
+  await tick();
+  draw(view);
+  assert.deepEqual(markIn(CARD, "stacked"), [STACKED_SVG]);
+  assert.equal(globalThis.labels.get(`${CARD}-stacked`), "stacked on feature/base");
+  assert.ok(globalThis.labels.get(CARD).includes("stacked on feature/base"));
+  const pull = kids(faceOf(CARD)).flatMap(kids)[2], at = (id) => kids(pull).findIndex((part) => holds(part, id));
+  assert.ok(at(`${CARD}-checks`) >= 0 && at(`${CARD}-stacked`) > at(`${CARD}-checks`));
+});
+
+for (const [why, base, name] of [["its base is the default branch", "main", "main"], ["the default branch is not known", "feature/base", ""]]) test(`a checked-out pull request card shows no stacked mark when ${why}`, async () => {
+  prs.feature = [open(412, { baseRefName: base })];
+  threads.PR_412 = trunked(detail([true], 0), name);
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.equal(markIn(CARD, "stacked"), null);
+  assert.ok(!globalThis.labels.get(CARD).includes("stacked"));
+});
+
+test("a pull request card with conflicts shows the merge conflict mark in place of the word, and its spoken label still says it has conflicts", async () => {
+  prs.feature = [open(412, { mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.deepEqual(markIn(CARD, "conflicts"), [CONFLICTS_SVG]);
+  assert.equal(globalThis.labels.get(`${CARD}-conflicts`), "has conflicts");
+  assert.ok(globalThis.labels.get(CARD).includes("has conflicts"));
+  assert.ok(!textsIn(kids(faceOf(CARD)).flatMap(kids)[2]).includes("conflicts"));
+  const pull = kids(faceOf(CARD)).flatMap(kids)[2], at = (id) => kids(pull).findIndex((part) => holds(part, id));
+  assert.ok(at(`${CARD}-conflicts`) > at(`${CARD}-checks`));
+});
+
+test("a pull request card with unresolved review threads shows the comment mark, and its spoken label keeps the count, while none or an unknown count shows no mark", async () => {
+  for (const [list, total, mark] of [[[false, false, true], 3, true], [[true], 1, false], [[false], 150, false]]) {
+    prs.feature = [open(412)];
+    threads.PR_412 = { ...detail([], 0), reviewThreads: { totalCount: total, nodes: list.map((isResolved) => ({ isResolved })) } };
+    const { view, tick } = await mount();
+    await tick();
+    await tick();
+    draw(view);
+    assert.deepEqual(markIn(CARD, "threads"), mark ? [THREADS_SVG] : null, JSON.stringify([list, total]));
+    if (mark) assert.equal(globalThis.labels.get(`${CARD}-threads`), "2 unresolved threads");
+    if (mark) assert.ok(globalThis.labels.get(CARD).includes("2 unresolved threads"));
+    view.close?.();
+  }
+});
+
+test("a pull request on GitHub only, from the search, shows the stacked, conflict and comment marks after its checks in that order, and its spoken label names all three", async () => {
+  found.mine = [mine(7, { ...onTrunk("feature/base", { name: "main" }), mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
+  threads.PR_7 = detail([false, false], 0);
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  const id = away(7);
+  assert.deepEqual(["stacked", "conflicts", "threads"].map((kind) => markIn(id, kind)), [[STACKED_SVG], [CONFLICTS_SVG], [THREADS_SVG]]);
+  const pull = kids(faceOf(id)).flatMap(kids)[2], at = (part) => kids(pull).findIndex((one) => holds(one, `${id}-${part}`));
+  assert.deepEqual(["pr", "checks", "stacked", "conflicts", "threads"].map(at), [0, 1, 2, 3, 4]);
+  for (const words of ["stacked on feature/base", "has conflicts", "2 unresolved threads"]) assert.ok(globalThis.labels.get(id).includes(words), words);
+});
+
+test("after a restart a saved pull request shows its stacked, conflict and comment marks before GitHub answers, and one saved before the default branch was read shows no stacked mark", async () => {
+  save(SEARCH, { me: "mike", mine: [saved(5, { base: "feature/base", trunk: "main", conflicts: true }), saved(6, { base: "feature/base", conflicts: true })], review: [], total: { mine: 2, review: 0 } });
+  save(DETAILS, { [urlOf(5)]: { threads: 2 }, [urlOf(6)]: { threads: 1 } });
+  failSearch(searchFailures[3][1]);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.deepEqual(["stacked", "conflicts", "threads"].map((kind) => markIn(away(5), kind)), [[STACKED_SVG], [CONFLICTS_SVG], [THREADS_SVG]]);
+  assert.deepEqual(["stacked", "conflicts", "threads"].map((kind) => markIn(away(6), kind)), [null, [CONFLICTS_SVG], [THREADS_SVG]]);
+  assert.ok(globalThis.labels.get(away(5)).includes("stacked on feature/base"));
+  assert.ok(!globalThis.labels.get(away(6)).includes("stacked"));
 });

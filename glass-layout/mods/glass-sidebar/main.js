@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, withFacts } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -61,8 +61,8 @@ const foldWords = shut => shut ? "collapsed" : "expanded";
 const waitedOf = card => card.url && card.kind === "review" && Number.isFinite(card.pr.requested) ? card.pr.requested : null;
 const waitWords = card => waitedOf(card) === null ? null : `waiting ${ageWords(Date.now() - waitedOf(card))}`;
 const extraWords = card => card.extra.length ? `${card.extra.length} more: ${card.extra.map(pr => `${prLabel(pr)}, ${pr.title}`).join("; ")}` : null;
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel({ ...card.lead, status: card.status }), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, extraWords(card), agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
-  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel({ ...card.lead, status: card.status }), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, extraWords(card), agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks), stackWords(card.pr),
+  diffWords(card.pr), card.pr.conflicts ? CONFLICTS : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const heldOf = card => card.active ? card.key : null;
 const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
 const absolute = path => typeof path === "string" && path.startsWith("/");
@@ -774,7 +774,9 @@ export default class GlassSidebar extends View {
     return h_flex().id(`${id}-pull`).gap(4).items_center().text_size(11)
       .child(prPill(t, pr, `${id}-pr`, card.extra.length))
       .when(Boolean(checks), el => el.child(checks))
-      .when(pr.conflicts, el => el.child(div().id(`${id}-conflicts`).min_w(0).truncate().font_semibold().text_color(t.blocked).child("conflicts")))
+      .when(stacked(pr), el => el.child(pullMark(t, "stacked", stackWords(pr), `${id}-stacked`)))
+      .when(pr.conflicts === true, el => el.child(pullMark(t, "conflicts", CONFLICTS, `${id}-conflicts`)))
+      .when(pr.threads > 0, el => el.child(pullMark(t, "threads", threadWords(pr), `${id}-threads`)))
       .child(div().flex_1())
       .when(Boolean(faces), el => el.child(faces));
   }
