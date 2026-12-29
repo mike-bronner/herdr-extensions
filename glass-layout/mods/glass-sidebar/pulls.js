@@ -16,9 +16,10 @@ const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,auth
 const REVIEWS = "latestReviews(first: 20) { totalCount nodes { author { login } state } } latestOpinionatedReviews(first: 20) { totalCount nodes { author { login } state } } ";
 const REQUESTS = "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } ";
 const COMMITS = "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
-const GATE = "baseRef { branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount } refUpdateRule { requiredApprovingReviewCount } rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } } } } } "
+const RULES = "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount } refUpdateRule { requiredApprovingReviewCount } rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } } } } ";
+const GATE = `baseRef { ${RULES}} repository { defaultBranchRef { ${RULES}} } `
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
-const GATED = ["baseRef", "pushers"];
+const GATED = ["baseRef", "repository", "pushers"];
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable "
   + `${REVIEWS}${GATE}closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } ${REQUESTS}${COMMITS}`;
 const FACTS = ` updatedAt headRefOid author { login } ${REVIEWS}${GATE}${REQUESTS}${COMMITS}`;
@@ -90,6 +91,7 @@ export const sortedChecks = (pr, ignored) => pr.checks === "failing" && Array.is
   ? pr.otherChecks ?? null : pr.checks;
 
 const reviewOf = (decision, reviewers, enough) => {
+  if (decision === "APPROVED") return enough === true ? "approved" : null;
   if (Object.hasOwn(DECIDED, decision ?? "")) return DECIDED[decision];
   if (reviewers.some(r => r.state === "changes")) return "changes";
   return enough === true && reviewers.some(r => r.state === "approved") ? "approved" : null;
@@ -105,12 +107,12 @@ const requiredOf = ref => {
   return counts.includes(null) ? null : Math.max(...counts);
 };
 const enoughOf = (node, broken) => {
-  const required = broken ? null : requiredOf(node.baseRef);
+  const counts = broken ? [null] : [requiredOf(node.baseRef), requiredOf(node.repository?.defaultBranchRef)], required = counts.includes(null) ? null : Math.max(...counts);
   if (required === null) return null;
   if (required === 0) return true;
   return objects(node.pushers) ? node.pushers.nodes.filter(r => r.state === "APPROVED" && r.authorCanPushToRepository === true).length >= required : null;
 };
-export const unsettled = pr => !pr.decision && typeof pr.enough !== "boolean" && Array.isArray(pr.reviewers) && pr.reviewers.some(r => r?.state === "approved");
+export const unsettled = pr => (pr.decision === "APPROVED" || !pr.decision && Array.isArray(pr.reviewers) && pr.reviewers.some(r => r?.state === "approved")) && typeof pr.enough !== "boolean";
 
 function reviewersOf(pr, author, opinions) {
   const seen = new Map(), held = new Map();

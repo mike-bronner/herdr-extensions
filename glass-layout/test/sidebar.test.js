@@ -215,7 +215,7 @@ beforeEach(() => {
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
         const factsOf = (id) => {
           const p = [...Object.values(prs).flat().map(asNode), ...found.mine, ...found.review].find((one) => one?.id === id);
-          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits, baseRef: p.baseRef, pushers: p.pushers };
+          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits, baseRef: p.baseRef, repository: p.repository, pushers: p.pushers };
         };
         const answered = (id, i) => {
           const { starters, ...rest } = threads[id] ?? {}, facts = factsOf(id);
@@ -1078,6 +1078,9 @@ const node = (number, extra = {}) => {
   return asNode({ ...rest, reviewRequests });
 };
 const review = (login, state) => ({ author: { login }, state });
+const ruled = ({ classic = null, update = null, rules = [], total } = {}) => ({ branchProtectionRule: classic, refUpdateRule: update === null ? null : { requiredApprovingReviewCount: update }, rules: { totalCount: total ?? rules.length, nodes: rules } });
+const gate = ({ pushers = [], pushersTotal, trunk = {}, ...base } = {}) => ({ baseRef: ruled(base), repository: { defaultBranchRef: ruled(trunk) },
+  pushers: { totalCount: pushersTotal ?? pushers.length, nodes: pushers } });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
 const FEATURE_PR = headKey(SHOP, "feature");
 const CARD = "card-space:s2";
@@ -1201,7 +1204,7 @@ test("a pull request's checks pass only when every check and status passed, fail
 
 test("a pull request's review follows GitHub's decision, and without one, changes requested by any reviewer outrank an approval, which the branch read alone never takes as approved", () => {
   const reviewOf = (extra) => readPull(JSON.stringify([open(1, extra)]), "feature").review;
-  assert.equal(reviewOf({ reviewDecision: "APPROVED" }), "approved");
+  assert.equal(reviewOf({ reviewDecision: "APPROVED" }), null);
   assert.equal(reviewOf({ reviewDecision: "CHANGES_REQUESTED" }), "changes");
   assert.equal(reviewOf({ reviewDecision: "REVIEW_REQUIRED", latestReviews: [review("ada", "APPROVED")] }), null);
   assert.equal(reviewOf({ reviewDecision: "", latestReviews: [review("ada", "APPROVED")] }), null);
@@ -3002,7 +3005,7 @@ test("ring entries clamp their figure and drop a colour that is not a colour", (
 const ATTENTION = ["needs", "asked", "changes", "ready", "review", "draft"];
 const cardOf = (branch) => `card-space:${{ main: "s1", feature: "s2" }[branch] ?? branch}`;
 const feedFixture = () => {
-  const extra = { needs: {}, asked: { author: { login: "sam" } }, changes: { reviewDecision: "CHANGES_REQUESTED" }, ready: { reviewDecision: "APPROVED", statusCheckRollup: [run_("SUCCESS")] }, review: {}, draft: { isDraft: true } };
+  const extra = { needs: {}, asked: { author: { login: "sam" } }, changes: { reviewDecision: "CHANGES_REQUESTED" }, ready: { reviewDecision: "APPROVED", statusCheckRollup: [run_("SUCCESS")], ...gate() }, review: {}, draft: { isDraft: true } };
   const status = { needs: "blocked", asked: "idle", changes: "working", ready: "idle", review: "done", draft: "idle" };
   livePanes = [...ATTENTION].reverse().map((b) => pane(`q${b}`, `t${b}`, { cwd: `/wt/shop/${b}`, branch: b, status: status[b], title: `work on ${b}`, program: agent() }));
   liveSpaces = [...liveSpaces, ...[...ATTENTION].reverse().map((b) => ({ id: b, name: "shop", active: false, machine: null, folder: `/wt/shop/${b}`, tabs: [{ id: `t${b}`, active: true }] }))];
@@ -3050,7 +3053,7 @@ test("a card's reason: an agent needing you outranks everything, then changes re
 test("a draft with changes requested sorts with changes requested above a ready pull request, and an approved pull request with running checks sorts as ready to merge", async () => {
   livePanes = livePanes.map((p) => (p.status ? { ...p, status: "idle" } : p));
   prs.feature = [open(412, { isDraft: true, reviewDecision: "CHANGES_REQUESTED" })];
-  prs.main = [open(7, { headRefName: "main", reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")] })];
+  prs.main = [open(7, { headRefName: "main", reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")], ...gate() })];
   const { view, tick } = await mount();
   await tick();
   await tick();
@@ -3462,7 +3465,7 @@ const shownCards = () => globalThis.ids.filter((id) => /^card-(\[|agent:)/.test(
 
 test("Mike's open pull requests with no pane show below the sections under their own heading as cards marked as having no pane, sorted by attention, and one that already has a card shows once", async () => {
   prs.feature = [open(412)];
-  found.mine = [mine(7, { reviewDecision: "APPROVED", statusCheckRollup: [run_("SUCCESS")] }), mine(8, { isDraft: true }), node(412, { author: { login: "mike" }, reviewRequests: [], title: "Port the parser again" })];
+  found.mine = [mine(7, { reviewDecision: "APPROVED", statusCheckRollup: [run_("SUCCESS")], ...gate() }), mine(8, { isDraft: true }), node(412, { author: { login: "mike" }, reviewRequests: [], title: "Port the parser again" })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
@@ -11587,7 +11590,7 @@ test("a checked-out pull request whose checks GitHub reads as null with no error
 });
 
 test("a pull request from the search keeps the checks and reviewers its own search read, also beside a details answer that says otherwise", async () => {
-  found.mine = [mine(9, { reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")] })];
+  found.mine = [mine(9, { reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")], ...gate() })];
   edited.length = 0;
   globalThis.host.exec = editNode("PR_9", (answer, key) => {
     answer.data[key] = { ...answer.data[key], latestReviews: whole([]), latestOpinionatedReviews: whole([review("bob", "CHANGES_REQUESTED")]), commits: asNode(open(9, { statusCheckRollup: [run_("FAILURE")] })).commits };
@@ -11647,8 +11650,6 @@ test("GitHub's review decision travels from the branch read through the saved co
 const pusher = (state, can = true) => ({ state, authorCanPushToRepository: can });
 const prRule = (n) => ({ type: "PULL_REQUEST", parameters: { requiredApprovingReviewCount: n } });
 const CLASSIC = (n) => ({ requiresApprovingReviews: true, requiredApprovingReviewCount: n });
-const gate = ({ classic = null, update = null, rules = [], pushers = [], total, pushersTotal } = {}) => ({ baseRef: { branchProtectionRule: classic, refUpdateRule: update === null ? null : { requiredApprovingReviewCount: update }, rules: { totalCount: total ?? rules.length, nodes: rules } },
-  pushers: { totalCount: pushersTotal ?? pushers.length, nodes: pushers } });
 const RICK = review("rickdubiel", "APPROVED");
 const RULES_22626 = [...Array.from({ length: 12 }, (_, i) => ({ type: i % 2 ? "DELETION" : "REQUIRED_STATUS_CHECKS", parameters: null })), prRule(2), prRule(2)];
 const ASKED_TWO = [{ __typename: "User", login: "ada" }, { __typename: "User", login: "bob" }];
@@ -11656,6 +11657,7 @@ const shaped22626 = (approvers = [RICK], extra = {}) => ({ reviewDecision: null,
   ...gate({ classic: CLASSIC(2), rules: RULES_22626, pushers: approvers.map(() => pusher("APPROVED")) }), ...extra });
 const GATE_ROUTES = [
   ["search", (extra) => viaSearch(mine(7, extra))],
+  ["further page", (extra) => readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [mine(7, extra)], pageInfo: { hasNextPage: false } } } }), "mike").list[0]],
   ["details", (extra) => withFacts(readPull(JSON.stringify([open(7, { reviewDecision: extra.reviewDecision ?? "" })]), "feature"), viaDetails(mine(7, extra)))],
 ];
 const A = pusher("APPROVED");
@@ -11732,15 +11734,104 @@ test("with no review decision, an approval does not read as approved while the r
   }
 });
 
-test("GitHub's review decision settles the review whatever the approval requirement says, and an open request for changes still counts as changes requested", () => {
+const shaped22681 = (approvers = [RICK], extra = {}) => ({ reviewDecision: "APPROVED", latestReviews: approvers, latestOpinionatedReviews: approvers, reviewRequests: ASKED_TWO,
+  ...gate({ trunk: { update: 0, rules: RULES_22626 }, pushers: approvers.map(() => A) }), ...extra });
+
+test("a review decision of APPROVED reads as approved only once approvals from people who can push reach the higher of the base branch's and the default branch's requirement, in the search, a further page and the details read", () => {
   for (const [route, read] of GATE_ROUTES) {
-    assert.equal(read({ reviewDecision: "APPROVED", latestOpinionatedReviews: [RICK] }).review, "approved", `${route} approved, requirement not read`);
-    assert.equal(read({ reviewDecision: "APPROVED", latestOpinionatedReviews: [RICK], ...gate({ classic: CLASSIC(2), pushers: [A] }) }).review, "approved", `${route} approved below the count`);
-    assert.equal(read({ reviewDecision: "REVIEW_REQUIRED", latestOpinionatedReviews: [RICK], ...gate({ pushers: [A] }) }).review, null, `${route} review required`);
-    assert.equal(read({ reviewDecision: "CHANGES_REQUESTED", latestOpinionatedReviews: [RICK], ...gate({ pushers: [A] }) }).review, "changes", `${route} changes requested`);
-    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK, review("bob", "CHANGES_REQUESTED")], ...gate({ pushers: [A] }) }).review, "changes", `${route} open request for changes`);
-    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK, review("bob", "CHANGES_REQUESTED")] }).review, "changes", `${route} open request for changes, requirement not read`);
+    const approved = (args, opinions = [RICK]) => read({ reviewDecision: "APPROVED", latestOpinionatedReviews: opinions, ...gate(args) });
+    const one = read(shaped22681());
+    assert.deepEqual([one.review, one.enough, one.decision], [null, false, "APPROVED"], `${route} #22681`);
+    const two = read(shaped22681([RICK, review("ada", "APPROVED")]));
+    assert.deepEqual([two.review, two.enough], ["approved", true], `${route} #22681 two approvals`);
+    const cases = [
+      ["neither branch requires approvals, one approval", { pushers: [A] }, "approved", true],
+      ["neither branch requires approvals, no approval that counts", {}, "approved", true],
+      ["default branch rule 2, base nothing, one approval", { trunk: { rules: [prRule(2)] }, pushers: [A] }, null, false],
+      ["default branch rule 2, base nothing, two approvals", { trunk: { rules: [prRule(2)] }, pushers: [A, A] }, "approved", true],
+      ["default branch classic 2, one approval", { trunk: { classic: CLASSIC(2) }, pushers: [A] }, null, false],
+      ["default branch update rule 2, one approval", { trunk: { update: 2 }, pushers: [A] }, null, false],
+      ["base classic 3 above default branch rule 2, two approvals", { classic: CLASSIC(3), trunk: { rules: [prRule(2)] }, pushers: [A, A] }, null, false],
+      ["base classic 3 above default branch rule 2, three approvals", { classic: CLASSIC(3), trunk: { rules: [prRule(2)] }, pushers: [A, A, A] }, "approved", true],
+      ["base rule 1 below default branch rule 2, one approval", { rules: [prRule(1)], trunk: { rules: [prRule(2)] }, pushers: [A] }, null, false],
+      ["default branch rule 2, one approver cannot push", { trunk: { rules: [prRule(2)] }, pushers: [A, pusher("APPROVED", false)] }, null, false],
+    ];
+    for (const [why, args, review_, enough] of cases) assert.deepEqual([approved(args).review, approved(args).enough], [review_, enough], `${route} ${why}`);
+    const none = read({ reviewDecision: null, latestOpinionatedReviews: [RICK], ...gate({ trunk: { rules: [prRule(2)] }, pushers: [A] }) });
+    assert.deepEqual([none.review, none.enough], [null, false], `${route} no decision, default branch rule 2, one approval`);
+    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK, review("ada", "APPROVED")], ...gate({ trunk: { rules: [prRule(2)] }, pushers: [A, A] }) }).review, "approved", `${route} no decision, default branch rule 2, two approvals`);
   }
+});
+
+test("a review decision of APPROVED does not read as approved while either branch's requirement is not read, cut short or of the wrong shape", () => {
+  for (const [route, read] of GATE_ROUTES) {
+    const met = gate({ pushers: [A, A] });
+    const cases = [
+      ["no requirement asked", {}],
+      ["default branch not asked", { baseRef: met.baseRef, pushers: met.pushers }],
+      ["repository null", { ...met, repository: null }],
+      ["default branch null", { ...met, repository: { defaultBranchRef: null } }],
+      ["default branch rules not read", { ...met, repository: { defaultBranchRef: { branchProtectionRule: null, refUpdateRule: null } } }],
+      ["default branch rules cut short", gate({ trunk: { rules: RULES_22626.slice(0, 13), total: 14 }, pushers: [A, A] })],
+      ["default branch rule's count of the wrong type", gate({ trunk: { rules: [prRule("2")] }, pushers: [A, A] })],
+      ["base branch null", { ...met, baseRef: null }],
+      ["approvals that count not read", { ...gate({ trunk: { rules: [prRule(2)] } }), pushers: undefined }],
+    ];
+    for (const [why, fields] of cases) {
+      const pr = read({ reviewDecision: "APPROVED", latestOpinionatedReviews: [RICK, review("ada", "APPROVED")], ...fields });
+      assert.deepEqual([pr.review, pr.enough, pr.decision], [null, null, "APPROVED"], `${route} ${why}`);
+    }
+  }
+});
+
+test("an open request for changes outranks any number of approvals that meet both branches' requirements, and a decision of review required reads as not approved", () => {
+  for (const [route, read] of GATE_ROUTES) {
+    const met = gate({ trunk: { rules: [prRule(2)] }, pushers: [A, A, A] });
+    assert.equal(read({ reviewDecision: "CHANGES_REQUESTED", latestOpinionatedReviews: [RICK, review("ada", "APPROVED")], ...met }).review, "changes", `${route} changes requested`);
+    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK, review("ada", "APPROVED"), review("cy", "APPROVED"), review("bob", "CHANGES_REQUESTED")], ...met }).review, "changes", `${route} open request for changes`);
+    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK, review("bob", "CHANGES_REQUESTED")] }).review, "changes", `${route} open request for changes, requirement not read`);
+    assert.equal(read({ reviewDecision: "REVIEW_REQUIRED", latestOpinionatedReviews: [RICK], ...gate({ pushers: [A] }) }).review, null, `${route} review required`);
+  }
+});
+
+test("Mike's own pull request with a decision of APPROVED sits under Waiting on others while the requirement is read and not met, stays in Idle while it is unknown or met, and does not read as ready to merge until it is met", () => {
+  const approved = [{ name: "rickdubiel", state: "approved" }, { name: "ada", state: "waiting" }];
+  assert.equal(placeOne(waitingOn({ decision: "APPROVED", enough: false, reviewers: approved })), "waiting");
+  assert.equal(placeOne(waitingOn({ decision: "APPROVED", enough: null, reviewers: approved })), "idle");
+  assert.equal(placeOne(waitingOn({ decision: "APPROVED", reviewers: approved })), "idle");
+  assert.equal(placeOne(waitingOn({ decision: "APPROVED", enough: true, review: "approved", reviewers: approved })), "idle");
+  for (const [route, read] of GATE_ROUTES) {
+    const one = { ...read(shaped22681()), checks: "passing", threads: 0 }, two = { ...read(shaped22681([RICK, review("ada", "APPROVED")])), checks: "passing", threads: 0 };
+    assert.deepEqual([reasonOf(waitingOn(one), idleOn("a")), placeOne(waitingOn(one))], ["review", "waiting"], `${route} one approval`);
+    assert.deepEqual([reasonOf(waitingOn(two), idleOn("a")), placeOne(waitingOn(two))], ["ready", "idle"], `${route} two approvals`);
+    const unknown = { ...read({ ...shaped22681(), repository: null }), checks: "passing", threads: 0 };
+    assert.deepEqual([reasonOf(waitingOn(unknown), idleOn("a")), placeOne(waitingOn(unknown))], ["review", "idle"], `${route} requirement unknown`);
+  }
+  const local = readPull(JSON.stringify([open(412, { ...shaped22681([RICK, review("ada", "APPROVED")]), statusCheckRollup: [run_("SUCCESS")] })]), "feature");
+  assert.deepEqual([local.review, local.enough, local.decision], [null, null, "APPROVED"]);
+  assert.notEqual(reasonOf({ ...local, checks: "passing" }, idleOn("a")), "ready");
+  assert.equal(placeOne(waitingOn({ ...local, checks: "passing", wholeReviews: true, threads: 0 })), "idle");
+});
+
+test("Mike's checked-out pull request shaped like #22681 does not read as ready to merge before or after its details are read while one approval counts, and reads ready to merge in Idle once a second one arrives, with no more gh calls than before", async () => {
+  waitingFixture();
+  prs.feature = [open(412, shaped22681())];
+  threads.PR_412 = detail([true], 0);
+  const { view, tick } = await waitingMounted();
+  const card = () => view.data().data.feed.find((c) => c.key === "space:s2");
+  assert.equal(sectionOf(CARD), WAITING);
+  assert.deepEqual([card().pr.review, card().pr.enough], [null, false]);
+  assert.notEqual(card().reason, "ready");
+  assert.deepEqual([searches.length, lookups.length], [1, 1]);
+  assert.match(lookups[0][0][3], /\brepository \{ defaultBranchRef \{ branchProtectionRule \{/);
+  Date.now = () => NOW + EVERY;
+  prs.feature = [open(412, shaped22681([RICK, review("ada", "APPROVED")]))];
+  await tick();
+  await tick();
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.equal(card().reason, "ready");
+  assert.deepEqual([searches.length, lookups.length], [2, 2]);
 });
 
 test("Mike's own pull request with an approval and no review decision sits under Waiting on others only once the requirement is read and not met, stays in Idle while it is unknown or met, and a review decision places it as before", () => {
@@ -11788,7 +11879,7 @@ test("Mike's checked-out pull request shaped like #22626 sits under Waiting on o
 test("an error on the base branch's requirement or on who can push leaves the approval unsettled and every other fact of the search, a further page and the details answer as read", () => {
   const met = (n) => mine(n, { reviewDecision: null, latestOpinionatedReviews: [RICK], reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")], ...gate({ classic: CLASSIC(1), pushers: [A] }) });
   const facts = (pr) => [pr.reviewers, pr.checks, pr.wholeReviews, pr.namedRequests];
-  for (const path of [["baseRef", "rules"], ["baseRef", "refUpdateRule"], ["baseRef"], ["pushers", "nodes", 0, "authorCanPushToRepository"]]) {
+  for (const path of [["baseRef", "rules"], ["baseRef", "refUpdateRule"], ["baseRef"], ["repository", "defaultBranchRef", "rules"], ["repository"], ["pushers", "nodes", 0, "authorCanPushToRepository"]]) {
     const good = answer({ mine: { issueCount: 2, nodes: [met(7), met(8)] } }), clean = readSearch(good);
     const read = readSearch(JSON.stringify({ ...JSON.parse(good), errors: [{ message: "no", path: ["mine", "nodes", 0, ...path] }] }));
     assert.deepEqual([clean.mine[0].enough, clean.mine[0].review], [true, "approved"], path.join("."));
@@ -11895,9 +11986,11 @@ test("a further page that gh exits 1 on, whose only errors touch the approval re
 test("the search, a further page and the details query ask for the base branch's approval requirement and who can push in the queries they already make", () => {
   for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
     assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \}/);
+    assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
   }
   assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{/g).length, 2);
+  assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\brepository \{ defaultBranchRef \{/g).length, 2);
 });
 
 test("a saved pull request or saved details from an earlier version load with the requirement unknown, keep an approval only GitHub's decision or a met requirement gave, and the next read corrects them", () => {
@@ -12104,7 +12197,7 @@ test("in the sidebar, a listed check moves the card under Waiting on others in t
 
 test("an approved pull request whose only failing check is listed keeps its checks mark and is not ready to merge", async () => {
   listedFixture();
-  prs.feature = [open(412, { reviewDecision: "APPROVED", statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))] })];
+  prs.feature = [open(412, { reviewDecision: "APPROVED", statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))], ...gate() })];
   const { view } = await waitingMounted();
   const mark = globalThis.logs.get(`${CARD}-checks`), label = globalThis.labels.get(CARD);
   shownLayout = withList(SHOP_LIST);
