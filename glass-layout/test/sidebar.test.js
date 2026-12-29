@@ -11532,11 +11532,20 @@ test("a checked-out pull request whose details read failed shows no checks mark 
   assert.ok(!globalThis.ids.includes(`${CARD}-checks`));
 });
 
+const asksDetails = (command, args) => command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` && !Object.values(PAGES).some((q) => args[3] === `query=${q}`);
 const detailsWith = (change) => ((real) => async (command, args, options) => {
   const r = await real(command, args, options);
-  if (command !== "gh" || args[0] !== "api" || args[3] === `query=${QUERY}` || Object.values(PAGES).some((q) => args[3] === `query=${q}`)) return r;
+  if (!asksDetails(command, args)) return r;
   return change(JSON.parse(r.stdout), args) ?? r;
 })(globalThis.host.exec);
+const holdDetails = () => {
+  const held = [];
+  let holding = true;
+  globalThis.host.exec = ((real) => async (command, args, options) => (holding && asksDetails(command, args)
+    ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
+    : real(command, args, options)))(globalThis.host.exec);
+  return { held, release: () => { holding = false; held.forEach((go) => go()); } };
+};
 const CHECKS_PATH = ["commits", "nodes", 0, "commit", "statusCheckRollup"];
 const edited = [];
 const editNode = (id, edit) => detailsWith((answer, args) => {
@@ -11606,24 +11615,29 @@ test("a pull request from the search keeps the checks and reviewers its own sear
   assert.ok(label.includes(REASON.ready) && !label.includes(REASON.review) && !label.includes(REASON.changes), label);
 });
 
-test("an approved pull request with a failing check that gh pr list can see shows the failure and is not ready to merge after the details read failed or answered with the approval met, on another GitHub host, while the same pull request with that check passing is ready to merge", async () => {
+test("an approved pull request with a failing check that gh pr list can see shows the failure and is in review, not ready to merge, before the details query is asked, and is not ready to merge after the details read failed or answered with the approval met, on another GitHub host, while the same pull request with that check passing is ready to merge", async () => {
   livePanes = livePanes.map((p) => (p.status ? { ...p, status: "idle" } : p));
   const plain = globalThis.host.exec, last = (conclusion) => [namedRun("Build", "SUCCESS", ranAt(30)), namedRun("Lint", conclusion, ranAt(5))];
   const shownWith = async (conclusion, details) => {
     prs.feature = [open(412, { reviewDecision: "APPROVED", url: "https://git.acme.dev/acme/shop/pull/412", statusCheckRollup: last(conclusion), ...gate() })];
     globalThis.host.exec = details;
+    lookups = [];
     const { view, tick } = await mount();
     await tick();
+    draw(view);
+    const label = globalThis.labels.get(CARD), early = { asked: lookups.length, shown: globalThis.ids.includes(`${CARD}-checks`), review: label.includes(REASON.review), ready: label.includes(REASON.ready) };
     await tick();
     draw(view);
     const card = view.data().data.feed.find((c) => c.key === "space:s2");
-    return { checks: card.pr.checks, shown: globalThis.ids.includes(`${CARD}-checks`), ready: globalThis.labels.get(CARD).includes(REASON.ready), approved: [card.pr.review, card.pr.quorum] };
+    return { early, late: { asked: lookups.length, checks: card.pr.checks, shown: globalThis.ids.includes(`${CARD}-checks`), ready: globalThis.labels.get(CARD).includes(REASON.ready), approved: [card.pr.review, card.pr.quorum] } };
   };
   const refused = detailsWith(() => ({ code: 1, stdout: "", stderr: "gh: Could not resolve to a node" }));
-  assert.deepEqual(await shownWith("FAILURE", refused), { checks: "failing", shown: true, ready: false, approved: [null, null] });
+  const { early, late } = await shownWith("FAILURE", refused);
+  assert.deepEqual(early, { asked: 0, shown: true, review: true, ready: false });
+  assert.deepEqual(late, { asked: 1, checks: "failing", shown: true, ready: false, approved: [null, null] });
   assert.ok(globalThis.labels.get(CARD).includes(REASON.review));
-  assert.deepEqual(await shownWith("FAILURE", plain), { checks: "failing", shown: true, ready: false, approved: ["approved", true] });
-  assert.deepEqual(await shownWith("SUCCESS", plain), { checks: "passing", shown: true, ready: true, approved: ["approved", true] });
+  assert.deepEqual((await shownWith("FAILURE", plain)).late, { asked: 1, checks: "failing", shown: true, ready: false, approved: ["approved", true] });
+  assert.deepEqual((await shownWith("SUCCESS", plain)).late, { asked: 1, checks: "passing", shown: true, ready: true, approved: ["approved", true] });
 });
 
 test("the branch read takes a check as failing only when its latest run by workflow and name failed, so a cancelled run that ran again, or an older failure of a run whose event gh does not give, reads unknown, and it never reads passing or none", () => {
@@ -11712,14 +11726,17 @@ test("with no review decision and GitHub showing no approval requirement, an app
 test("with no review decision, an approval does not read as approved while the requirement is not read, cut short or of the wrong shape, or the approvals that count are not read whole", () => {
   for (const [route, read] of GATE_ROUTES) {
     const reviewOf = (fields) => read({ reviewDecision: null, latestOpinionatedReviews: [RICK], ...fields });
-    const twoRequired = gate({ classic: CLASSIC(2), pushers: [A] });
+    const twoRequired = gate({ classic: CLASSIC(2), pushers: [A] }), trunk = { repository: { defaultBranchRef: ruled() } };
+    const readable = reviewOf({ baseRef: { branchProtectionRule: null, refUpdateRule: null, rules: whole([]) }, ...trunk, pushers: whole([A]) });
+    assert.deepEqual([readable.review, readable.quorum], ["approved", true], `${route} both branches read, neither requires approvals`);
     const cases = [
-      ["no base branch asked", {}],
-      ["base branch null", { baseRef: null, pushers: whole([A]) }],
-      ["rules not read", { baseRef: { branchProtectionRule: null, refUpdateRule: null }, pushers: whole([A]) }],
-      ["classic rule not read", { baseRef: { refUpdateRule: null, rules: whole([]) }, pushers: whole([A]) }],
-      ["update rule not read", { baseRef: { branchProtectionRule: null, rules: whole([]) }, pushers: whole([A]) }],
-      ["update rule of the wrong shape", { baseRef: { branchProtectionRule: null, refUpdateRule: "1", rules: whole([]) }, pushers: whole([A]) }],
+      ["no base branch asked", { ...trunk, pushers: whole([A]) }],
+      ["base branch null", { baseRef: null, ...trunk, pushers: whole([A]) }],
+      ["rules not read", { baseRef: { branchProtectionRule: null, refUpdateRule: null }, ...trunk, pushers: whole([A]) }],
+      ["classic rule not read", { baseRef: { refUpdateRule: null, rules: whole([]) }, ...trunk, pushers: whole([A]) }],
+      ["update rule not read", { baseRef: { branchProtectionRule: null, rules: whole([]) }, ...trunk, pushers: whole([A]) }],
+      ["update rule of the wrong shape", { baseRef: { branchProtectionRule: null, refUpdateRule: "1", rules: whole([]) }, ...trunk, pushers: whole([A]) }],
+      ["nothing asked", {}],
       ["update rule's count of the wrong type", gate({ update: "1", pushers: [A] })],
       ["rules cut short", gate({ rules: RULES_22626.slice(0, 13), total: 14, pushers: [A] })],
       ["a rule of the wrong shape", gate({ rules: [null], pushers: [A] })],
@@ -11821,8 +11838,16 @@ test("Mike's checked-out pull request shaped like #22681 does not read as ready 
   waitingFixture();
   prs.feature = [open(412, shaped22681())];
   threads.PR_412 = detail([true], 0);
+  const details = holdDetails();
   const { view, tick } = await waitingMounted();
   const card = () => view.data().data.feed.find((c) => c.key === "space:s2");
+  assert.deepEqual([details.held.length, lookups.length], [1, 0]);
+  assert.deepEqual([card().pr.review, card().pr.quorum, card().pr.decision], [null, null, "APPROVED"]);
+  assert.notEqual(card().reason, "ready");
+  assert.equal(sectionOf(CARD), "section-idle");
+  details.release();
+  await tick();
+  draw(view);
   assert.equal(sectionOf(CARD), WAITING);
   assert.deepEqual([card().pr.review, card().pr.quorum], [null, false]);
   assert.notEqual(card().reason, "ready");
@@ -12004,7 +12029,7 @@ const checkedOut = (approvers, n = 412) => readPull(JSON.stringify([open(n, shap
 const facts7 = (approvers) => viaDetails({ ...mine(7, shaped22681(approvers)), updatedAt: new Date(NOW).toISOString() });
 const shownAs = (pr) => waitingOn({ ...pr, checks: "passing", wholeReviews: true, threads: 0 });
 
-test("a pull request or details facts saved before the default branch's requirement counted keep no approval from GitHub's decision or the saved enough, in the checkout pulls, the search results and the details facts, so Mike's card stays in Idle and does not read as ready to merge", () => {
+test("a pull request or details facts saved before the default branch's requirement counted keep no approval from GitHub's decision or the saved enough, also with no decision, in the checkout pulls, the search results and the details facts, so Mike's card stays in Idle and does not read as ready to merge", () => {
   const search = searchOf({ mine: [legacy(searched7(), { review: "approved" })] }).mine[0];
   const local = pullOf({ [FEATURE_PR]: legacy(checkedOut(), { review: "approved" }) }, SHOP, "feature");
   const facts = detailOf({ [urlOf(7)]: { facts: legacy(facts7()) } }, urlOf(7)).facts;
@@ -12014,6 +12039,14 @@ test("a pull request or details facts saved before the default branch's requirem
     assert.deepEqual([pr.review, pr.quorum, pr.decision], [null, null, "APPROVED"], where);
     assert.notEqual(reasonOf(shownAs(pr), idleOn("a")), "ready", where);
     assert.equal(placeOne(shownAs(pr)), "idle", where);
+  }
+  const undecided = { review: "approved", decision: null };
+  const plain = [["search", searchOf({ mine: [legacy(searched7(), undecided)] }).mine[0]], ["checkout", pullOf({ [FEATURE_PR]: legacy(checkedOut(), undecided) }, SHOP, "feature")]];
+  for (const [where, pr] of plain) {
+    assert.deepEqual([pr.review, pr.quorum, pr.decision], [null, null, null], `${where} no decision`);
+    assert.ok(pr.reviewers.some((r) => r.state === "approved"), `${where} no decision`);
+    assert.notEqual(reasonOf(shownAs(pr), idleOn("a")), "ready", `${where} no decision`);
+    assert.equal(placeOne(shownAs(pr)), "idle", `${where} no decision`);
   }
   const met = { ...readPull(JSON.stringify([open(7, shaped22681(TWO))]), "feature"), updated: NOW };
   assert.deepEqual([withFacts(met, detailOf({ [urlOf(7)]: { facts: legacy(facts7(TWO)) } }, urlOf(7)).facts).review, withFacts(met, facts7(TWO)).review], [null, "approved"]);
