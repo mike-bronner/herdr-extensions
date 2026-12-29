@@ -220,6 +220,42 @@ test("the render that sees Herdr turn active starts the check and the jump, with
   assert.deepEqual(runs, [["pane.focus", { pane: "p1" }]]);
 });
 
+test("a done chat sets the badge, and a Dock click with nothing blocked shows it, past a blocked sub-agent", async () => {
+  world.terminals = [chatHost("idle", { turn: 1 }), { address: "t2", parent: "t1", state: "live" }];
+  world.agents = [terminalAgent("working"), { ...terminalAgent("blocked"), address: "t2", pane: "q2" }];
+  await tick();
+  assert.deepEqual(badges, ["1"]);
+  await watch();
+  world.dock = pressed(120);
+  await comeForward();
+  assert.deepEqual(runs, [["pane.focus", { pane: "p1" }]]);
+});
+
+test("a Dock click shows the one that needs Mike before a done one", async () => {
+  world.terminals = [chatHost("idle", { turn: 1 })];
+  world.agents = [terminalAgent("blocked")];
+  await tick();
+  assert.deepEqual(badges, ["2"]);
+  await watch();
+  world.dock = pressed(120);
+  await comeForward();
+  assert.deepEqual(runs, [["agent.focus", { terminal: "t1" }]]);
+});
+
+test("a done chat leaves the badge once seen, and a Dock click then moves nothing", async () => {
+  world.terminals = [chatHost("idle", { turn: 1 })];
+  await tick();
+  world.terminals = [chatHost("idle", { turn: 1, labels: { "agent-chat.session": SESSION, "herdr.seen": "1" } })];
+  world.agents = [terminalAgent("idle")];
+  await tick();
+  assert.deepEqual(badges, ["1", null]);
+  await watch();
+  world.dock = pressed(120);
+  await comeForward();
+  assert.equal(checks(), 1);
+  assert.deepEqual(runs, []);
+});
+
 test("a Dock click with nothing waiting moves nothing", async () => {
   world.agents = [terminalAgent("working")];
   await tick();

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { clickCommand, notifierArgs } from "../mods/agent-alerts/banner.js";
 import { HOSTED, chatAgents, chatStatus, hostOf, withChats } from "../mods/agent-alerts/chats.js";
-import { bannerKey, compare, focusOf, movedOn, needsYou } from "../mods/agent-alerts/watch.js";
+import { bannerKey, compare, focusOf, movedOn, badgeCount } from "../mods/agent-alerts/watch.js";
 
 const S1 = "11111111-2222-4333-8444-555555555555";
 const S2 = "66666666-7777-4888-8999-aaaaaaaaaaaa";
@@ -26,12 +26,20 @@ test("HOSTED names the record agent-chat shares", () => {
 
 test("a chat pane whose host is blocked counts on the badge beside the blocked terminal agents", () => {
   const list = watched([agent("t1", "blocked"), agent("t2", "working")], world("blocked"));
-  assert.equal(needsYou(list, world("blocked").terminals), 2);
-  assert.equal(needsYou(watched([agent("t1", "blocked")], world("working")), []), 1);
+  assert.equal(badgeCount(list, world("blocked").terminals), 2);
+  assert.equal(badgeCount(watched([agent("t1", "blocked")], world("working")), []), 1);
 });
 
 test("the badge drops when the chat no longer waits", () => {
-  for (const status of ["working", "idle"]) assert.equal(needsYou(watched([], world(status)), []), 0, status);
+  for (const status of ["working", "idle"]) assert.equal(badgeCount(watched([], world(status)), []), 0, status);
+});
+
+test("a done chat counts once on the badge, also when two panes show it, and leaves the count once seen", () => {
+  const unseen = { turn: 2, labels: { "agent-chat.session": S1 } };
+  const done = world("idle", { panes: [chatPane("p1"), chatPane("p2")], terminals: [host("t9", S1, "idle", unseen)], hosted: { p1: { session: S1 }, p2: { session: S1 } } });
+  assert.equal(badgeCount(watched([agent("t1", "done")], done), []), 2);
+  const seen = { ...done, terminals: [host("t9", S1, "idle", { turn: 2, labels: { "agent-chat.session": S1, "herdr.seen": "2" } })] };
+  assert.equal(badgeCount(watched([agent("t1", "done")], seen), []), 1);
 });
 
 test("a chat row carries the host's address and status, the pane's place and the chat's title", () => {
@@ -52,20 +60,20 @@ test("a host that already shows in agents() is counted once, as the terminal age
   const list = watched([agent("t9", "blocked")], world("blocked"));
   assert.deepEqual(list.map((a) => a.address), ["t9"]);
   assert.equal(list[0].chat, undefined);
-  assert.equal(needsYou(list, []), 1);
+  assert.equal(badgeCount(list, []), 1);
 });
 
 test("two chat panes that point at the same host count once", () => {
   const live = world("blocked", { panes: [chatPane("p1"), chatPane("p2")], hosted: { p1: { session: S1 }, p2: { session: S1 } } });
   assert.deepEqual(chatAgents(live).map((c) => c.pane), ["p1"]);
-  assert.equal(needsYou(watched([], live), []), 1);
+  assert.equal(badgeCount(watched([], live), []), 1);
 });
 
 test("with two chat panes on one session in different tabs, the chat counts once under its first pane", () => {
   const live = world("blocked", { panes: [chatPane("p1", "tab-c"), chatPane("p2", "tab-d")], hosted: { p1: { session: S1 }, p2: { session: S1 } } });
   assert.deepEqual(chatAgents(live).map((c) => [c.pane, c.tab_name]), [["p1", "Chat"]]);
   assert.deepEqual(chatAgents(live)[0].panes, ["p1", "p2"]);
-  assert.equal(needsYou(watched([agent("t3", "blocked")], live), []), 2);
+  assert.equal(badgeCount(watched([agent("t3", "blocked")], live), []), 2);
 });
 
 test("two chats with their own hosts each count", () => {
@@ -74,7 +82,7 @@ test("two chats with their own hosts each count", () => {
     terminals: [host("t9", S1, "blocked"), host("t8", S2, "blocked")],
     hosted: { p1: { session: S1 }, p2: { session: S2 } },
   });
-  assert.equal(needsYou(watched([], live), []), 2);
+  assert.equal(badgeCount(watched([], live), []), 2);
 });
 
 test("a host with no chat pane adds nothing", () => {
@@ -105,7 +113,7 @@ test("a session of any shape adds nothing and throws nothing, and a blocked term
     const live = world("blocked", { hosted: { p1: { session } } });
     assert.deepEqual(chatAgents(live), [], String(typeof session));
     const list = watched([agent("t1", "blocked")], live);
-    assert.equal(needsYou(list, live.terminals), 1);
+    assert.equal(badgeCount(list, live.terminals), 1);
     assert.deepEqual(compare(new Map([["t1", "working"]]), list, live.terminals, false).alerts.map((a) => a.focus), [["agent.focus", { terminal: "t1" }]]);
   }
   assert.deepEqual(chatAgents(world("blocked", { hosted: { p1: throwing } })), []);
@@ -142,8 +150,8 @@ test("missing or malformed lists add nothing and throw nothing", () => {
 test("terminal agents and their sub-agents count as before when chats are present", () => {
   const terminals = [{ address: "t1" }, { address: "t2", parent: "t1" }, ...world("blocked").terminals];
   const list = watched([agent("t1", "blocked"), agent("t2", "blocked"), null], world("blocked"));
-  assert.equal(needsYou(list, terminals), 2);
-  assert.equal(needsYou(watched([agent("t1", "blocked"), agent("t2", "blocked")], world("blocked", { panes: [] })), terminals), 1);
+  assert.equal(badgeCount(list, terminals), 2);
+  assert.equal(badgeCount(watched([agent("t1", "blocked"), agent("t2", "blocked")], world("blocked", { panes: [] })), terminals), 1);
 });
 
 test("a turn that is not a whole number reads idle, not done", () => {

@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { agents, terminals, panes, spaces, shared, focused, window, exec, run, appHome, setBadge, checking } from "herdr";
 import { HOSTED, chatAgents, withChats } from "./chats.js";
-import { SIDEBAR_ORDER, badgeText, bannerKey, compare, firstWaiting, focusOf, movedOn, needsYou } from "./watch.js";
+import { SIDEBAR_ORDER, badgeCount, badgeText, bannerKey, compare, dockTarget, focusOf, movedOn } from "./watch.js";
 import { LATE, WATCH, dockArgs, dockClick, readFacts, sameFocus } from "./dock.js";
 import { askOnce, clickCommand, deliver, groupOf, notifierArgs, rememberSenders, removeEverywhere } from "./banner.js";
 
@@ -41,7 +41,7 @@ export default class AgentAlerts extends View {
     let badge, result;
     try {
       const { terms, list } = this.read();
-      badge = badgeText(needsYou(list, terms));
+      badge = badgeText(badgeCount(list, terms));
       result = compare(this.statuses, list, terms, Boolean(window()?.active));
     } catch {
       return;
@@ -84,7 +84,7 @@ export default class AgentAlerts extends View {
       if (answer?.code !== 0 || Date.now() - seenAt > LATE || !window()?.active || !sameFocus(focus, focused())) return;
       if (!dockClick(readFacts(answer.stdout), seenAt)) return;
       const { terms, live, list } = this.read();
-      const target = firstWaiting(list, terms, shared(SIDEBAR_ORDER), live);
+      const target = dockTarget(list, terms, shared(SIDEBAR_ORDER), live);
       if (target) run(...focusOf(target));
     } catch {}
   }

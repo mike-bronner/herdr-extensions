@@ -8,9 +8,9 @@ export function topLevelAgents(agents, terminals) {
   return (agents ?? []).filter((a) => a?.address && !children.has(a.address));
 }
 
-export const waiting = (agents, terminals) => topLevelAgents(agents, terminals).filter((a) => a.status === "blocked");
+const BADGED = new Set(["blocked", "done"]);
 
-export const needsYou = (agents, terminals) => waiting(agents, terminals).length;
+export const badgeCount = (agents, terminals) => topLevelAgents(agents, terminals).filter((a) => BADGED.has(a.status)).length;
 
 export const SIDEBAR_ORDER = "glass-sidebar.needs-you";
 
@@ -21,8 +21,7 @@ function placeOf({ panes, spaces } = {}) {
   return (agent) => [...(tabs.get(agent.tab) ?? [Infinity, Infinity]), order.get(agent.pane) ?? Infinity];
 }
 
-export function firstWaiting(agents, terminals, shown, live) {
-  const list = waiting(agents, terminals);
+function firstOf(list, shown, live) {
   for (const pane of Array.isArray(shown) ? shown : []) {
     const found = list.find((a) => a.pane === pane || (Array.isArray(a.panes) && a.panes.includes(pane)));
     if (found) return found;
@@ -34,6 +33,11 @@ export function firstWaiting(agents, terminals, shown, live) {
     return i === -1 ? 0 : x[i] < y[i] ? -1 : 1;
   };
   return [...list].sort(order)[0] ?? null;
+}
+
+export function dockTarget(agents, terminals, shown, live) {
+  const top = topLevelAgents(agents, terminals);
+  return firstOf(top.filter((a) => a.status === "blocked"), shown, live) ?? firstOf(top.filter((a) => a.status === "done"), null, live);
 }
 
 export const badgeText = (count) => (count > 0 ? String(count) : null);
