@@ -35,9 +35,15 @@ function firstOf(list, shown, live) {
   return [...list].sort(order)[0] ?? null;
 }
 
-export function dockTarget(agents, terminals, shown, live) {
+const holds = (agent, focus) =>
+  (focus?.pane != null && (agent.pane === focus.pane || (Array.isArray(agent.panes) && agent.panes.includes(focus.pane)))) || (focus?.terminal != null && agent.address === focus.terminal);
+
+export function dockTarget(agents, terminals, shown, live, focus) {
   const top = topLevelAgents(agents, terminals);
-  return firstOf(top.filter((a) => a.status === "blocked"), shown, live) ?? firstOf(top.filter((a) => a.status === "done"), null, live);
+  const blocked = firstOf(top.filter((a) => a.status === "blocked"), shown, live);
+  if (blocked) return blocked;
+  const done = top.filter((a) => a.status === "done");
+  return done.some((a) => holds(a, focus)) ? null : firstOf(done, null, live);
 }
 
 export const badgeText = (count) => (count > 0 ? String(count) : null);

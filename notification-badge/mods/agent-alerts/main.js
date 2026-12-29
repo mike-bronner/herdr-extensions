@@ -75,17 +75,27 @@ export default class AgentAlerts extends View {
     }
     const cameForward = this.active === false && active;
     this.active = active;
-    if (cameForward) cx.spawn(() => this.dockJump(Date.now(), focus));
+    if (cameForward) {
+      const seenAt = Date.now();
+      const target = this.dockTarget(focus);
+      cx.spawn(() => this.dockJump(seenAt, focus, target));
+    }
   }
 
-  async dockJump(seenAt, focus) {
+  dockTarget(focus) {
+    try {
+      const { terms, live, list } = this.read();
+      return dockTarget(list, terms, shared(SIDEBAR_ORDER), live, focus);
+    } catch {
+      return null;
+    }
+  }
+
+  async dockJump(seenAt, focus, target) {
     const answer = await exec("/usr/bin/osascript", dockArgs(), { timeout: LATE }).catch(() => null);
     try {
       if (answer?.code !== 0 || Date.now() - seenAt > LATE || !window()?.active || !sameFocus(focus, focused())) return;
-      if (!dockClick(readFacts(answer.stdout), seenAt)) return;
-      const { terms, live, list } = this.read();
-      const target = dockTarget(list, terms, shared(SIDEBAR_ORDER), live);
-      if (target) run(...focusOf(target));
+      if (target && dockClick(readFacts(answer.stdout), seenAt)) run(...focusOf(target));
     } catch {}
   }
 

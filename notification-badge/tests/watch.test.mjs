@@ -31,11 +31,6 @@ test("the badge counts agents in status blocked or done, and never working or id
   assert.equal(badgeCount([agent("t1", "working"), agent("t2", "idle")], []), 0);
 });
 
-test("a done agent leaves the count once it turns idle", () => {
-  assert.equal(badgeCount([agent("t1", "done")], []), 1);
-  assert.equal(badgeCount([agent("t1", "idle")], []), 0);
-});
-
 test("the badge leaves out done sub-agents", () => {
   const terminals = [{ address: "t2", parent: "t1" }];
   assert.equal(badgeCount([agent("t1", "done"), agent("t2", "done")], terminals), 1);
@@ -215,6 +210,14 @@ test("the fallback order puts an earlier tab of a space first, even when its pan
 test("with none blocked, the Dock target is the first done one by space, then tab, then pane", () => {
   const agents = [placed("t3", "done", "p3", "c"), placed("t2", "working", "p2", "a"), placed("t4", "done", "p4", "b"), placed("t1", "idle", "p1", "a")];
   assert.equal(dockTarget(agents, [], ["p3"], live).address, "t4");
+});
+
+test("with none blocked and a done one in focus, by its pane, a chat's second pane or its terminal, there is no Dock target", () => {
+  const chat = { ...placed("t9", "done", "p5", "c"), chat: true, panes: ["p5", "p6"] };
+  const agents = [placed("t1", "done", "p1", "a"), chat];
+  for (const focus of [{ pane: "p1" }, { pane: "p6" }, { pane: null, terminal: "t1" }]) assert.equal(dockTarget(agents, [], null, live, focus), null, JSON.stringify(focus));
+  assert.equal(dockTarget(agents, [], null, live, { pane: "p2", terminal: null }).address, "t1");
+  assert.equal(dockTarget([...agents, placed("t3", "blocked", "p3", "c")], [], null, live, { pane: "p1" }).address, "t3");
 });
 
 test("a blocked one wins over a done one placed earlier", () => {

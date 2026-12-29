@@ -242,13 +242,52 @@ test("a Dock click shows the one that needs Mike before a done one", async () =>
   assert.deepEqual(runs, [["agent.focus", { terminal: "t1" }]]);
 });
 
-test("a done chat leaves the badge once seen, and a Dock click then moves nothing", async () => {
-  world.terminals = [chatHost("idle", { turn: 1 })];
+const seenChat = () => chatHost("idle", { turn: 1, labels: { "agent-chat.session": SESSION, "herdr.seen": "1" } });
+
+async function lookedAtDuringCheck(focus, look) {
   await tick();
-  world.terminals = [chatHost("idle", { turn: 1, labels: { "agent-chat.session": SESSION, "herdr.seen": "1" } })];
+  await watch();
+  world.focus = focus;
+  world.answer = () => {
+    look();
+    return { code: 0, stdout: JSON.stringify(pressed(120)) };
+  };
+  await comeForward();
+  assert.equal(checks(), 1);
+}
+
+test("a Dock click back to a done chat in focus moves nothing, even when the chat is marked seen while the click check runs", async () => {
+  world.terminals = [chatHost("idle", { turn: 1 })];
+  world.agents = [terminalAgent("done")];
+  await lookedAtDuringCheck({ space: "s1", tab: "tab-a", pane: "p1", terminal: null }, () => (world.terminals = [seenChat()]));
+  assert.deepEqual(runs, []);
+});
+
+test("a Dock click back to a done agent in focus moves nothing, even when it turns idle while the click check runs", async () => {
+  world.terminals = [chatHost("idle", { turn: 1 })];
+  world.agents = [terminalAgent("done")];
+  await lookedAtDuringCheck({ space: "s1", tab: "tab-b", pane: "q1", terminal: "t1" }, () => (world.agents = [terminalAgent("idle")]));
+  assert.deepEqual(runs, []);
+});
+
+test("a Dock click back to a done chat in focus still shows a blocked agent elsewhere", async () => {
+  world.terminals = [chatHost("idle", { turn: 1 })];
+  world.agents = [terminalAgent("blocked")];
+  await lookedAtDuringCheck({ space: "s1", tab: "tab-a", pane: "p1", terminal: null }, () => (world.terminals = [seenChat()]));
+  assert.deepEqual(runs, [["agent.focus", { terminal: "t1" }]]);
+});
+
+test("a done chat and a done agent leave the badge once seen, and a Dock click then moves nothing", async () => {
+  world.terminals = [chatHost("idle", { turn: 1 })];
+  world.agents = [terminalAgent("done")];
+  await tick();
+  assert.deepEqual(badges, ["2"]);
+  world.terminals = [seenChat()];
+  await tick();
+  assert.deepEqual(badges, ["2", "1"]);
   world.agents = [terminalAgent("idle")];
   await tick();
-  assert.deepEqual(badges, ["1", null]);
+  assert.deepEqual(badges, ["2", "1", null]);
   await watch();
   world.dock = pressed(120);
   await comeForward();

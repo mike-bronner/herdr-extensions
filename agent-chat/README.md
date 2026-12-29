@@ -738,10 +738,11 @@ run("agent-chat.resume");
 
 ## The block copy
 
-agent-chat ends the hosts of closed chats and marks a focused chat's turn
-as seen. Without a chat
-pane or an `agent-chat-pane` header in the layout, no copy is left to do
-that. So a layout places one more agent-chat copy as a hidden 0px block,
+A chat pane ends the hosts of closed chats. It does not mark a turn as
+seen. Only the agent-chat block and the `agent-chat-pane` header mark a
+focused chat's turn as seen. Without a chat pane or an `agent-chat-pane`
+header in the layout, no copy is left to end the hosts. Without the block
+or the header, no copy marks a turn as seen. So a layout places one more agent-chat copy as a hidden 0px block,
 as Herdr's own `desktop-notifications` and `dock-badge` sit. The block
 copy draws nothing and opens no chat. It runs:
 
