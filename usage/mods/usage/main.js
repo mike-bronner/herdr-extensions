@@ -3,7 +3,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, appHome, machines, checking, settings, theme, window, run, layout, props, shared, setShared, nextCommand } from "herdr";
 import {
   TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue,
-  limitLabel, percent, clock, notice, windowLabel, groupHeading, grounded, accountName, ownLabel, sessionAndWeek,
+  limitLabel, percent, clock, notice, windowLabel, groupHeading, grounded, accountName, ownLabel, sessionAndWeek, monthDay,
 } from "./usage.js";
 import { heatOf, tones, figuresOf, known, limitName, limitReset, logoOf, gather, creditsParts, creditsColor, summary, tintOf } from "./accounts.js";
 import { CHANGED, live, UsageWindow, openWindow } from "./window.js";
@@ -307,8 +307,10 @@ export default class Usage extends View {
     if (checking()) return;
     const accounts = v.accounts.filter((e) => known(e.a)).map((e) => {
       const [logo, ratio] = logoOf(e.a);
-      const { session, week } = sessionAndWeek(figuresOf(e.a)?.limits, e.ctx.now);
+      const figures = figuresOf(e.a);
+      const { session, week } = sessionAndWeek(figures?.limits, e.ctx.now);
       const figure = (l) => l && { percent: l.usedPercent, color: heatOf(t, l), reset: limitReset(e.a, l, e.ctx.now) };
+      const c = figures?.credits;
       return {
         name: accountName(e.a),
         logo,
@@ -318,7 +320,8 @@ export default class Usage extends View {
         reset: e.top ? limitReset(e.a, e.top.limit, e.ctx.now) : null,
         session: figure(session),
         week: figure(week),
-        stale: (!e.a.usage.ok && Boolean(figuresOf(e.a))) || e.ctx.stale,
+        credits: c?.enabled || c?.capped ? { percent: c.usedPercent, color: creditsColor(t, c), reset: c.resetsAt === null ? null : monthDay(c.resetsAt) } : null,
+        stale: (!e.a.usage.ok && Boolean(figures)) || e.ctx.stale,
       };
     });
     if (JSON.stringify(shared(RINGS)) !== JSON.stringify({ accounts })) setShared(RINGS, { accounts });

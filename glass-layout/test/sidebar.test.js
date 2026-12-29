@@ -1977,7 +1977,7 @@ const traced = (path, box) => {
 const degrees = ([x, y], box) => (Math.atan2(x - box / 2, box / 2 - y) * 180 / Math.PI + 360) % 360;
 
 test("every point an arc passes through lies on its ring's circle in the painter's box, running clockwise from the top to its percent, and 100% closes the whole circle", () => {
-  for (const count of [1, 2]) {
+  for (const count of [1, 2, 3]) {
     const box = markSize(28, count);
     for (let i = 0; i < count; i++) {
       const r = ringRadius(28, i);
@@ -2060,6 +2060,128 @@ test("an account with one window, or with neither, draws one ring for the figure
     });
   } finally {
     delete globalThis.window;
+  }
+});
+
+const CREDITS = { percent: 12, color: "#dd2211", reset: "Dec 1" };
+
+test("an account's credits draw a third ring outside the session ring, filled to their percent, in one colour of their own at every fill level whatever colour the entry sends, at 3:1 on every ground the marks sit on in both Glass themes, in the list, the 44px rail and the overlay", async () => {
+  shownWindow = { ...shownWindow, platform: "linux" };
+  paintStub();
+  try {
+    const levels = [[1, "#22aa44"], [50, "#e5c07b"], [95, "#dd2211"], [100, "#dd2211"]];
+    const accounts = levels.map(([percent, color], i) => ({ name: `A${i}`, logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK, credits: { percent, color, reset: "Dec 1" } }));
+    for (const name of ["light", "dark"]) {
+      globalThis.host.theme = () => glass(name);
+      store.set("usage.rings", { accounts });
+      const seen = new Set();
+      for (const [mode, rail, prefix] of [["list", false, "usage-"], ["list", true, "rail-ring-"], ["peek", true, "usage-"]]) {
+        shownLayout = tree(rail ? { size: { px: 44 } } : {});
+        const { view } = await mount(mode, { overlay: "o1" });
+        draw(view);
+        const ground = mode === "peek" ? globalThis.logs.get("glass-sidebar-peek").find(([k]) => k === "bg")[1] : glass(name).surface;
+        levels.forEach(([percent, sent], i) => {
+          const id = `${name} ${mode} ${prefix}${i}`, parts = ringParts(`${prefix}${i}`);
+          assert.equal(parts.tracks.length, 3, id);
+          assert.equal(parts.arcs.length, 3, id);
+          const [, session, credit] = parts.tracks.map(ringAt);
+          assert.ok(credit.r > session.r, id);
+          const painted = parts.arcs[2], color = call(painted, "bg");
+          assert.notEqual(color, sent, id);
+          assert.ok(call(parts.tracks[2], "border_color").startsWith(color), id);
+          assert.ok(contrast(color, ground) >= 3, `${id}: ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
+          const { points, closed } = traced(call(painted, "path"), parts.size);
+          for (const [x, y] of points) assert.ok(Math.abs(Math.hypot(x - credit.cx, y - credit.cy) - credit.r) < 1e-3, id);
+          assert.equal(closed, percent === 100, id);
+          if (!closed) assert.ok(Math.abs(degrees(points.at(-1), parts.size) - percent * 3.6) < 1e-2, id);
+          assert.ok(parts.size <= 44, `${id} is ${parts.size}px across, wider than the 44px rail`);
+          seen.add(color);
+        });
+      }
+      assert.equal(seen.size, 1, name);
+    }
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("credits at 0% draw only their faint track outside the session ring, with no arc", async () => {
+  paintStub();
+  try {
+    store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK, credits: { ...CREDITS, percent: 0 } }] });
+    const { view } = await mount();
+    draw(view);
+    const parts = ringParts("usage-0");
+    assert.equal(parts.tracks.length, 3);
+    assert.equal(parts.arcs.length, 2);
+    assert.ok(ringAt(parts.tracks[2]).r > ringAt(parts.tracks[1]).r);
+    assert.match(call(parts.tracks[2], "border_color"), /^#[0-9a-f]{6}(?!ff)[0-9a-f]{2}$/i, "the 0% credit track is not translucent");
+    assert.deepEqual(parts.arcs.map((a) => call(a, "bg")), [WEEK.color, SESSION.color]);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("a null, missing or malformed credits field draws no credit ring, and the account draws the rings it draws with no credits", async () => {
+  const base = { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK };
+  const broken = [undefined, null, "full", 30, [], {}, { percent: "30", color: "#dd2211", reset: "Dec 1" }, { percent: null, reset: "Dec 1" }, { percent: Infinity }];
+  const accounts = broken.map((credits) => (credits === undefined ? base : { ...base, credits }));
+  const [plain] = usageRings({ accounts: [base] });
+  usageRings({ accounts }).forEach((a, i) => assert.deepEqual(a.rings, plain.rings, JSON.stringify(broken[i])));
+  paintStub();
+  try {
+    store.set("usage.rings", { accounts });
+    const { view } = await mount();
+    draw(view);
+    broken.forEach((credits, i) => assert.equal(ringParts(`usage-${i}`).tracks.length, 2, JSON.stringify(credits)));
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("an account with credits but no session or week figure draws its credit ring outside the one ring it shows for its worst limit", async () => {
+  const account = { name: "Kiro", logo: "mods/usage/kiro.svg", percent: 40, color: "#3366ff", reset: "Dec 20", credits: CREDITS };
+  const [entry] = usageRings({ accounts: [account] });
+  assert.deepEqual(entry.rings, [
+    { window: null, percent: 40, color: "#3366ff", reset: "Dec 20" },
+    { window: "credits", percent: 12, color: CREDITS.color, reset: "Dec 1" },
+  ]);
+  paintStub();
+  try {
+    store.set("usage.rings", { accounts: [account] });
+    const { view } = await mount();
+    draw(view);
+    const parts = ringParts("usage-0");
+    assert.equal(parts.tracks.length, 2);
+    assert.equal(parts.arcs.length, 2);
+    const [worst, credit] = parts.tracks.map(ringAt);
+    assert.ok(credit.r > worst.r);
+    assert.equal(call(parts.arcs[0], "bg"), "#3366ff");
+    const { points } = traced(call(parts.arcs[1], "path"), parts.size);
+    for (const [x, y] of points) assert.ok(Math.abs(Math.hypot(x - credit.cx, y - credit.cy) - credit.r) < 1e-3);
+    assert.ok(Math.abs(degrees(points.at(-1), parts.size) - CREDITS.percent * 3.6) < 1e-2);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("the spoken label names the credits with their percent and reset beside the week and the session, and an account with no credits names none", async () => {
+  store.set("usage.rings", { accounts: [
+    { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK, credits: CREDITS },
+    { name: "Kiro", logo: "mods/usage/kiro.svg", percent: 40, color: "#3366ff", reset: "Dec 20", credits: { ...CREDITS, percent: 0, reset: null } },
+    { name: "Grok", logo: "mods/usage/grok.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK, credits: null },
+  ] });
+  for (const [rail, id] of [[false, "usage-"], [true, "rail-ring-"]]) {
+    shownLayout = tree(rail ? RAIL : {});
+    const { view } = await mount();
+    draw(view);
+    const [all, zero, none] = [0, 1, 2].map((i) => globalThis.labels.get(`${id}${i}`));
+    assert.match(all, /week[^%]*\b86%[^%]*Tue 9am/i);
+    assert.match(all, /session[^%]*\b42%[^%]*in 2h/i);
+    assert.match(all, /credits[^%]*\b12%[^%]*Dec 1/i);
+    assert.match(zero, /credits[^%]*\b0%/i);
+    assert.doesNotMatch(zero.slice(zero.indexOf("credits")), /resets|null|undefined/i, zero);
+    assert.doesNotMatch(none, /credit/i);
   }
 });
 
@@ -2335,6 +2457,26 @@ test("with no card at all and usage figures present, the keyboard walks down to 
     press(view, "enter");
     press(view, "space");
     assert.deepEqual(commands, [["usage.window", undefined], ["usage.window", undefined]], id);
+  }
+});
+
+test("on the 44px rail the focus ring around a three-ring usage mark reaches at most 1px past each side of the rail", async () => {
+  shownWindow = { ...shownWindow, platform: "linux" };
+  store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK, credits: CREDITS }] });
+  const outline = {};
+  for (const [rail, id, ring] of [[false, "glass-sidebar-usage", "usage-0"], [true, "rail-usage", "rail-ring-0"]]) {
+    shownLayout = tree(rail ? { size: { px: 44 } } : {});
+    livePanes = [];
+    liveSpaces = [];
+    const { view, focus } = await mount();
+    focus.focus();
+    draw(view);
+    walkToEnd(view);
+    draw(view);
+    assert.equal(view.holder(), id);
+    outline[id] = call(globalThis.logs.get(id), "border");
+    assert.ok(outline[id] > 0, id);
+    if (rail) assert.ok(call(globalThis.logs.get(ring), "size") + 2 * outline[id] <= 44 + 2, `${outline[id]}px focus ring around the rail mark`);
   }
 });
 

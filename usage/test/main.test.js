@@ -2047,7 +2047,77 @@ test("each shared ring entry also carries its 5-hour session and its week, each 
   assert.deepEqual([credits.session, credits.week, credits.percent], [null, null, 12.5]);
 });
 
-test("the shared ring list carries only what a ring needs: no account email, label or organization, and no machine name", async () => {
+test("a Claude account with credits on shares its credits' used percent and bare reset date, and one with no reset known shares a null reset", async () => {
+  const on = { ...claude().usage.credits, usedPercent: 88, resetsAt: new Date(2026, 11, 1).toISOString() };
+  replies[""] = answer([
+    claude({ folder: "/a", usage: { ...claude().usage, credits: on } }),
+    claude({ folder: "/b", usage: { ...claude().usage, credits: { ...on, resetsAt: null } } }),
+  ]);
+  const { view } = await start();
+  view.render();
+  const [dated, undated] = sharedStore.get("usage.rings").accounts;
+  assert.equal(dated.credits.percent, 88);
+  assert.equal(dated.credits.reset, "Dec 1");
+  assert.equal(undated.credits.percent, 88);
+  assert.equal(undated.credits.reset, null);
+  assert.deepEqual(Object.keys(dated.credits).sort(), ["color", "percent", "reset"]);
+});
+
+test("the shared credits colour is the one the Credits row draws, at normal severity, at a warning and when capped", async () => {
+  colors = { ansi5: "#purple", blocked: "#high", ansi1: "#crit" };
+  const credits = claude().usage.credits;
+  replies[""] = answer([
+    claude({ folder: "/a", usage: { ...claude().usage, credits: { ...credits, severity: "normal" } } }),
+    claude({ folder: "/b", usage: { ...claude().usage, credits: { ...credits, severity: "warning" } } }),
+    claude({ folder: "/c", usage: { ...claude().usage, credits: { ...credits, enabled: false, capped: true } } }),
+  ]);
+  const { view } = await start();
+  view.render();
+  const shades = sharedStore.get("usage.rings").accounts.map((a) => a.credits.color);
+  shades.forEach((shade, i) => assert.deepEqual(call(barFill(view, `usage-local:a${i}-credits`), "bg"), ["bg", shade]));
+  assert.deepEqual(shades, ["#purple", "#high", "#crit"]);
+});
+
+test("a Claude account at its spend cap shares 100 as its credits figure, even with credits switched off", async () => {
+  const capped = { ...claude().usage.credits, enabled: false, capped: true, usedPercent: 40, disabledReason: "out_of_credits", resetsAt: new Date(2026, 11, 1).toISOString() };
+  replies[""] = answer([claude({ usage: { ...claude().usage, credits: capped } })]);
+  const { view } = await start();
+  view.render();
+  const [ring] = sharedStore.get("usage.rings").accounts;
+  assert.equal(ring.credits.percent, 100);
+  assert.equal(ring.credits.reset, "Dec 1");
+});
+
+test("the shared credits figure is null for credits that are off and not capped, for no credits read, and for Codex and Copilot credits", async () => {
+  replies[""] = answer([
+    claude({ folder: "/a", usage: { ...claude().usage, credits: { ...claude().usage.credits, enabled: false, disabledReason: "out_of_credits" } } }),
+    claude({ folder: "/b", usage: { ...claude().usage, credits: null } }),
+    codex(),
+    codex({ folder: "/c", label: "Unlimited", usage: { ...codex().usage, credits: { hasCredits: true, unlimited: true, balance: null } } }),
+    copilot({ usage: { ...copilot().usage, credits: { label: "Credits", unlimited: true } } }),
+  ]);
+  const { view } = await start();
+  view.render();
+  const { accounts } = sharedStore.get("usage.rings");
+  assert.equal(accounts.length, 5);
+  for (const a of accounts) assert.equal(a.credits, null);
+});
+
+test("an account whose figures are kept from an earlier read shares its kept credits, marked stale", async () => {
+  replies[""] = answer([claude({ usage: { ...claude().usage, credits: { ...claude().usage.credits, usedPercent: 88 } } })]);
+  const { view, cx } = await start();
+  view.render();
+  replies[""] = answer([claude({ usage: { ok: false, error: "idle", message: "m", expiredAt: null } })]);
+  now += REFRESH_MS;
+  cx.timers[0].handler(cx);
+  await cx.settle();
+  view.render();
+  const [ring] = sharedStore.get("usage.rings").accounts;
+  assert.equal(ring.stale, true);
+  assert.equal(ring.credits.percent, 88);
+});
+
+test("the shared ring list carries only what a ring needs: no account email, label or organization, no machine name and no money amount", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
   replies[""] = answer([claude({ label: "m@example.com" })]);
   replies.studio = answer([codex({ label: "coder@example.com" })]);
@@ -2056,11 +2126,11 @@ test("the shared ring list carries only what a ring needs: no account email, lab
   const { accounts } = sharedStore.get("usage.rings");
   assert.equal(accounts.length, 2);
   for (const a of accounts) {
-    assert.deepEqual(Object.keys(a).sort(), ["color", "logo", "name", "percent", "ratio", "reset", "session", "stale", "week"]);
+    assert.deepEqual(Object.keys(a).sort(), ["color", "credits", "logo", "name", "percent", "ratio", "reset", "session", "stale", "week"]);
     for (const w of [a.session, a.week]) assert.deepEqual(Object.keys(w).sort(), ["color", "percent", "reset"]);
   }
   const text = JSON.stringify(accounts);
-  for (const secret of ["example.com", "studio", "Acme"]) assert.ok(!text.includes(secret), secret);
+  for (const secret of ["example.com", "studio", "Acme", "USD", "$", "amountMinor", "1250", "12.50", "30000", "300.00"]) assert.ok(!text.includes(secret), secret);
 });
 
 test("an account it cannot draw stays out of the shared ring list", async () => {

@@ -640,14 +640,14 @@ export default class GlassSidebar extends View {
     if (this.menu && !stops.some(s => s.id === (this.menu === "worktree" ? WORKTREE_BUTTON : PROJECT_PILL))) this.menu = false;
   }
 
-  pressable(t, id, face, radius, label, act) {
-    return halo(div().id(id).flex_none(), this.holder() === id, radius, t, this.focus).child(face)
+  pressable(t, id, face, radius, label, act, ring = HALO) {
+    return halo(div().id(id).flex_none(), this.holder() === id, radius, t, this.focus, ring).child(face)
       .cursor_pointer().role("button").accessibility_label(label)
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(cx); });
   }
 
-  usage(t, rings, id, face, ring) {
-    return this.pressable(t, id, face.children(rings.map((a, i) => usageRing(t, a, 28, `${ring}${i}`))), 10, usageLabel(rings), openUsage);
+  usage(t, rings, id, face, ring, outline) {
+    return this.pressable(t, id, face.children(rings.map((a, i) => usageRing(t, a, 28, `${ring}${i}`))), 10, usageLabel(rings), openUsage, outline);
   }
 
   title(id, text) {
@@ -1300,7 +1300,7 @@ export default class GlassSidebar extends View {
       .on_hover(hovered => { if (hovered) this.peek(); }))
       .child(this.scrolled(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(RAIL_PAD).gap(RAIL_GAP).overflow_y_scrollbar())
         .children(this.lazy("rail-rows", rows, RAIL_GAP, [RAIL_PAD, RAIL_PAD]).draw()))
-      .when(rings.length > 0, el => el.child(this.usage(t, rings, "rail-usage", v_flex().items_center().pb(12).gap(8), "rail-ring-")));
+      .when(rings.length > 0, el => el.child(this.usage(t, rings, "rail-usage", v_flex().items_center().pb(12).gap(8), "rail-ring-", INNER)));
   }
 
   peekView(t) {

@@ -305,7 +305,7 @@ export function usageRings(saved = shared(RINGS)) {
       percent: worst.percent,
       color: worst.color,
       reset: worst.reset,
-      rings: windows.length ? windows : [worst],
+      rings: [...(windows.length ? windows : [worst]), ...(Number.isFinite(a.credits?.percent) ? [figure(a.credits, "credits")] : [])],
       stale: a.stale === true,
     };
   });

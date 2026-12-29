@@ -5,7 +5,8 @@ import { HALO, PALETTE, markFill, markInk } from "./model.js";
 export { HALO };
 const CLEAR = "#00000000";
 export const RING = 2.5;
-const RING_GAP = 2.5;
+const RING_GAP = 1;
+const CREDIT = ["#8250df", "#a371f7"];
 const ARC_STEP = 3;
 const EMOJI = /^\p{Extended_Pictographic}\uFE0F?/u;
 
@@ -73,7 +74,7 @@ export function arc(percent, size, radius) {
   return (whole ? line.close() : line).build();
 }
 
-const WINDOWS = { session: "5-hour session", week: "week" };
+const WINDOWS = { session: "5-hour session", week: "week", credits: "credits" };
 const resets = reset => reset && (/^(reset|not started)$/.test(reset) ? reset : `resets ${reset}`);
 
 export function ringLabel(a) {
@@ -92,7 +93,7 @@ export function usageRing(t, a, size, id) {
   return div().id(id).relative().size(mark).flex_none().flex().items_center().justify_center().opacity(a.stale ? 0.5 : 1)
     .accessibility_label(ringLabel(a))
     .children(rings.flatMap((r, i) => {
-      const color = r.color ?? t.dim, across = markSize(size, i + 1), path = arc(r.percent, mark, ringRadius(size, i));
+      const color = r.window === "credits" ? CREDIT[dark(grounded(t).background) ? 1 : 0] : r.color ?? t.dim, across = markSize(size, i + 1), path = arc(r.percent, mark, ringRadius(size, i));
       const track = div().absolute().top((mark - across) / 2).left((mark - across) / 2).size(across).rounded_full().border(RING).border_color(color + "33");
       return path && painter ? [track, painter.call(globalThis.window, path, color).absolute().top(0).left(0).size(mark)] : [track];
     }))

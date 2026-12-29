@@ -84,8 +84,18 @@ panels from made-up names and figures.
   reset. Each entry also has `session` and `week`: the open 5-hour window
   and the open weekly window, each with its own used percent, colour and
   reset text, or null when the account has no such window open. Codex's
-  per-model and code review windows count as neither. Shared values persist and every mod can read them, so the entries
-  carry no email, account label, organization or machine name.
+  per-model and code review windows count as neither. Each entry also has
+  `credits`: the usage credits a Claude account spent beyond its plan
+  limits, with a used percent, the colour of its Credits row and the reset
+  date, such as "Dec 1", or a null reset when none is known. The percent is
+  the share of the monthly spend cap used, or 100 when the cap is reached.
+  With no monthly spend limit, it is the provider's own utilization figure,
+  or 0 when the provider reports none. It is null when credits are
+  off and the cap is not reached, when no credits were read, and for Codex
+  and Copilot, whose credits have no used percent. Kept figures share their
+  kept credits, under the same stale mark. Shared values persist and every
+  mod can read them, so the entries carry no email, account label,
+  organization, machine name or money amount.
 - Is the only part of the mod that asks the machines and reads the history.
   The Usage window asks nothing itself. It shows what the block saved, and
   when a tab wants new history, it asks the block to read.
