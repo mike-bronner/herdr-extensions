@@ -13341,7 +13341,8 @@ test("a further page that answers no conflicts after the other route landed a co
   assert.deepEqual(search.shown().review.map((pr) => [pr.conflicts, pr.checked]), [[false, T2]]);
 });
 
-const { MERGE, MERGES, Merges, conflicted, mergeFor, mergesOf, readMerge, triable } = await import("../mods/glass-sidebar/merges.js");
+const { AGAIN: MERGE_AGAIN, MERGE, MERGES, Merges, STUCK, conflicted, mergeClones, mergeFor, mergesOf, readMerge, triable } = await import("../mods/glass-sidebar/merges.js");
+const { AT_ONCE } = await import("../mods/glass-sidebar/repos.js");
 const { conflictsTip } = await import("../mods/glass-sidebar/look.js");
 const HEAD_OID = "a".repeat(40), BASE_OID = "b".repeat(40), LOCAL_OID = "c".repeat(40);
 const conflicting = (extra = {}) => ({ url: urlOf(7), conflicts: true, oid: HEAD_OID, baseOid: BASE_OID, base: "main", ...extra });
@@ -13392,11 +13393,12 @@ test("the search and the details query keep the base branch's current commit, no
   assert.ok(!Object.hasOwn(detailOf({ [pr.url]: { ...seen, facts: { ...seen.facts, baseOid: "-x" } } }, pr.url).facts, "baseOid"));
 });
 
-test("a saved trial merge counts only for the same head and base commits, and a saved entry that cannot be read is dropped", () => {
-  const found = { head: HEAD_OID, base: BASE_OID, total: 4, files: ["a", "b", "c"], exact: true };
-  const merges = mergesOf({ [urlOf(7)]: found, [urlOf(8)]: { head: HEAD_OID, base: BASE_OID, total: null }, [urlOf(9)]: { head: "x", base: BASE_OID, total: 1 }, [urlOf(10)]: { ...found, files: "a" } });
-  assert.deepEqual(Object.keys(merges), [urlOf(7), urlOf(8), urlOf(10)]);
-  assert.deepEqual(merges[urlOf(10)], { head: HEAD_OID, base: BASE_OID, total: null });
+test("a saved trial merge counts only for the same head and base commits, keeps when it was answered, and a saved entry that cannot be read is dropped", () => {
+  const found = { head: HEAD_OID, base: BASE_OID, total: 4, files: ["a", "b", "c"], exact: true, at: NOW };
+  const merges = mergesOf({ [urlOf(7)]: found, [urlOf(8)]: { head: HEAD_OID, base: BASE_OID, total: null }, [urlOf(9)]: { head: "x", base: BASE_OID, total: 1 }, [urlOf(10)]: { ...found, files: "a" }, [urlOf(12)]: { head: HEAD_OID, base: BASE_OID, total: null, at: "soon" } });
+  assert.deepEqual(Object.keys(merges), [urlOf(7), urlOf(8), urlOf(10), urlOf(12)]);
+  assert.deepEqual(merges[urlOf(10)], { head: HEAD_OID, base: BASE_OID, total: null, at: NOW });
+  assert.deepEqual([merges[urlOf(8)].at, merges[urlOf(12)].at], [0, 0]);
   assert.deepEqual(mergeFor(merges, conflicting()), found);
   for (const extra of [{ oid: "e".repeat(40) }, { baseOid: "e".repeat(40) }, { url: urlOf(8) }, { url: urlOf(11) }]) assert.equal(mergeFor(merges, conflicting(extra)), null, JSON.stringify(extra));
   for (const bad of [null, [], "x"]) assert.deepEqual(mergesOf(bad), {});
@@ -13407,36 +13409,136 @@ test("a trial merge starts only for a conflicting pull request with a clone, onc
   globalThis.host.scan = async (command, args, options) => args[1] === MERGE ? (runs.push([args.slice(3), options]), treeOut("a.js")) : real(command, args, options);
   const merges = new Merges(null), clones = [{ path: WEB, name: "web" }];
   const card = (extra = {}, more = {}) => ({ pr: conflicting(extra), clones, ...more });
-  assert.deepEqual(merges.due([card({ conflicts: false }), card({ conflicts: null }), card({}, { clones: [] }), card({}, { clones: undefined }), card({ baseOid: undefined })]), []);
-  const [job, ...rest] = merges.due([card(), card()]);
+  assert.deepEqual(merges.due([card({ conflicts: false }), card({ conflicts: null }), card({}, { clones: [] }), card({}, { clones: undefined }), card({ baseOid: undefined })], NOW), []);
+  const [job, ...rest] = merges.due([card(), card()], NOW);
   assert.equal(rest.length, 0);
-  assert.deepEqual(merges.due([card()]), []);
+  assert.deepEqual(merges.due([card()], NOW), []);
   await merges.look(job);
   assert.deepEqual(runs, [[[BASE_OID, HEAD_OID], { cwd: WEB, on: null, timeout: QUICK }]]);
-  assert.deepEqual(merges.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: 1, files: ["a.js"], exact: true } });
-  assert.deepEqual(merges.due([card()]), []);
-  const later = merges.due([card({ oid: "e".repeat(40) })]);
+  assert.deepEqual(merges.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: 1, files: ["a.js"], exact: true, at: NOW } });
+  assert.deepEqual(merges.due([card()], NOW), []);
+  const later = merges.due([card({ oid: "e".repeat(40) })], NOW);
   assert.equal(later.length, 1);
   await merges.look(later[0]);
-  assert.deepEqual(merges.due([card({ oid: "e".repeat(40), baseOid: "f".repeat(40) })]).length, 1);
-  assert.deepEqual(new Merges(merges.shown()).due([card({ oid: "e".repeat(40) })]), []);
+  assert.deepEqual(merges.due([card({ oid: "e".repeat(40), baseOid: "f".repeat(40) })], NOW).length, 1);
+  assert.deepEqual(new Merges(merges.shown()).due([card({ oid: "e".repeat(40) })], NOW), []);
 });
 
-test("a trial merge that cannot run, or that finds the commits missing in every clone, saves no count and is not tried again for the same commits", async () => {
+test("a trial merge that gives no count is tried again only after a wait, also after a restart, and gets the exact count once the clone holds the commit, which is then never worked out again for the same commits", async () => {
   const real = globalThis.host.scan;
-  let runs = 0;
-  globalThis.host.scan = async (command, args, options) => args[1] === MERGE ? (runs++, { code: 1, stdout: "", stderr: "not something we can merge" }) : real(command, args, options);
-  const merges = new Merges(null), clones = [{ path: WEB, name: "web" }, { path: "/Users/m/other", name: "other" }];
-  const [job] = merges.due([{ pr: conflicting(), clones }]);
+  let runs = 0, holds = false;
+  globalThis.host.scan = async (command, args, options) => args[1] === MERGE ? (runs++, holds ? treeOut("a.js", "b.js") : { code: 1, stdout: "", stderr: "not something we can merge" }) : real(command, args, options);
+  const merges = new Merges(null), clones = [{ path: WEB, name: "web" }, { path: "/Users/m/other", name: "other" }], cards = [{ pr: conflicting(), clones }];
+  const [job] = merges.due(cards, NOW);
   await merges.look(job);
   assert.equal(runs, 2);
-  assert.deepEqual(merges.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: null } });
+  assert.deepEqual(merges.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: null, at: NOW } });
   assert.equal(mergeFor(merges.shown(), conflicting()), null);
-  assert.deepEqual(merges.due([{ pr: conflicting(), clones }]), []);
+  for (const at of [NOW, NOW + MERGE_AGAIN - 1]) {
+    assert.deepEqual(merges.due(cards, at), [], String(at));
+    assert.deepEqual(new Merges(merges.shown()).due(cards, at), [], `restarted ${at}`);
+  }
+  assert.equal(new Merges(merges.shown()).due(cards, NOW + MERGE_AGAIN).length, 1);
+  holds = true;
+  Date.now = () => NOW + MERGE_AGAIN;
+  const [again] = merges.due(cards, NOW + MERGE_AGAIN);
+  await merges.look(again);
+  assert.deepEqual(mergeFor(merges.shown(), conflicting()), { head: HEAD_OID, base: BASE_OID, total: 2, files: ["a.js", "b.js"], exact: true, at: NOW + MERGE_AGAIN });
+  assert.deepEqual(merges.due(cards, NOW + 100 * MERGE_AGAIN), []);
+  assert.deepEqual(new Merges(merges.shown()).due(cards, NOW + 100 * MERGE_AGAIN), []);
+  assert.equal(new Merges({ [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: null } }).due(cards, NOW).length, 1);
   globalThis.host.scan = async (command, args) => { if (args[1] === MERGE) throw new Error("spawn sh ENOENT"); return real(command, args); };
-  const failed = new Merges(null), [again] = failed.due([{ pr: conflicting(), clones }]);
-  await failed.look(again);
-  assert.deepEqual(failed.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: null } });
+  const failed = new Merges(null), [broken] = failed.due(cards, NOW);
+  await failed.look(broken);
+  assert.deepEqual(failed.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: null, at: NOW + MERGE_AGAIN } });
+});
+
+test("a count against the clone's older copy of the base is tried again after a wait, keeps showing while a try gives no answer, and becomes exact once the clone holds GitHub's base commit", async () => {
+  const remotes = { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\n", stderr: "" };
+  let answer = (base) => base === LOCAL_OID ? treeOut("old.js") : { code: 1, stdout: "", stderr: "not something we can merge" };
+  globalThis.host.exec = async (command, args) => args[0] === "remote" ? remotes : { code: 0, stdout: `${LOCAL_OID} commit refs/remotes/origin/main\n`, stderr: "" };
+  globalThis.host.scan = async (command, args) => answer(args[3]);
+  const merges = new Merges(null), cards = [{ pr: conflicting(), clones: [{ path: WEB, name: "web" }] }];
+  const step = async (at) => {
+    Date.now = () => at;
+    const jobs = merges.due(cards, at);
+    await Promise.all(jobs.map((job) => merges.look(job)));
+    return jobs.length;
+  };
+  assert.equal(await step(NOW), 1);
+  const older = { head: HEAD_OID, base: BASE_OID, total: 1, files: ["old.js"], exact: false };
+  assert.deepEqual(mergeFor(merges.shown(), conflicting()), { ...older, at: NOW });
+  assert.equal(await step(NOW + MERGE_AGAIN - 1), 0);
+  answer = () => ({ code: 128, stdout: "", stderr: "fatal" });
+  assert.equal(await step(NOW + MERGE_AGAIN), 1);
+  assert.deepEqual(mergeFor(merges.shown(), conflicting()), { ...older, at: NOW + MERGE_AGAIN });
+  answer = (base) => base === BASE_OID ? treeOut("a.js", "b.js") : treeOut("old.js");
+  assert.equal(await step(NOW + 2 * MERGE_AGAIN - 1), 0);
+  assert.equal(await step(NOW + 2 * MERGE_AGAIN), 1);
+  assert.deepEqual(mergeFor(merges.shown(), conflicting()), { head: HEAD_OID, base: BASE_OID, total: 2, files: ["a.js", "b.js"], exact: true, at: NOW + 2 * MERGE_AGAIN });
+  assert.equal(await step(NOW + 100 * MERGE_AGAIN), 0);
+});
+
+test("no more trial merges run at once than the limit however many cards are due, the next starts as one ends, and one that never answers frees its place after a while, saves no count and is tried again later, while its late answer still counts", async () => {
+  const held = new Map();
+  globalThis.host.scan = (command, args, { cwd }) => new Promise((resolve) => held.set(cwd, resolve));
+  const cards = Array.from({ length: AT_ONCE + 4 }, (_, i) => ({ pr: conflicting({ url: urlOf(i + 1) }), clones: [{ path: `/c/${i + 1}`, name: "web" }] }));
+  const merges = new Merges(null), looks = new Map();
+  const start = (at) => merges.due(cards, at).map((job) => (looks.set(job.pr.url, merges.look(job)), job.pr.url));
+  assert.deepEqual(start(NOW), cards.slice(0, AT_ONCE).map((c) => c.pr.url));
+  await settle();
+  assert.deepEqual([...held.keys()], cards.slice(0, AT_ONCE).map((c) => c.clones[0].path));
+  assert.deepEqual(start(NOW + 1), []);
+  held.get("/c/1")(treeOut("a.js"));
+  await looks.get(urlOf(1));
+  assert.deepEqual(start(NOW + 1), [urlOf(AT_ONCE + 1)]);
+  assert.deepEqual(start(NOW + STUCK - 1), []);
+  const freed = cards.slice(AT_ONCE + 1).map((c) => c.pr.url);
+  assert.deepEqual(start(NOW + STUCK), freed);
+  for (let n = 2; n <= AT_ONCE; n++) assert.deepEqual(merges.shown()[urlOf(n)], { head: HEAD_OID, base: BASE_OID, total: null, at: NOW + STUCK }, String(n));
+  held.get("/c/2")(treeOut("late.js"));
+  held.get("/c/3")({ code: 1, stdout: "", stderr: "not something we can merge" });
+  await Promise.all([looks.get(urlOf(2)), looks.get(urlOf(3))]);
+  assert.deepEqual(mergeFor(merges.shown(), conflicting({ url: urlOf(2) })).files, ["late.js"]);
+  assert.equal(merges.shown()[urlOf(3)].total, null);
+  assert.deepEqual(start(NOW + STUCK + MERGE_AGAIN - 1), []);
+  const [stale, staleLook] = [held.get("/c/4"), looks.get(urlOf(4))];
+  assert.deepEqual(start(NOW + STUCK + MERGE_AGAIN), cards.slice(2, AT_ONCE).map((c) => c.pr.url));
+  stale(treeOut("stale.js"));
+  await staleLook;
+  assert.equal(merges.shown()[urlOf(4)].total, null);
+  held.get("/c/4")(treeOut("fresh.js"));
+  await looks.get(urlOf(4));
+  assert.deepEqual(mergeFor(merges.shown(), conflicting({ url: urlOf(4) })).files, ["fresh.js"]);
+});
+
+test("a trial merge takes the card's own checkout on this Mac for a card with a pane or a worktree with no pane, the found clones for a card with neither, and nothing for a checkout on another machine", () => {
+  const spaces = [{ id: "s1", name: "shop", machine: null, tabs: [{ id: "a1", active: true }] }, { id: "s2", name: "far", machine: "m2", tabs: [{ id: "b1", active: true }] }];
+  const far = { repo: '["m2","/r/shop/.git"]', name: "shop", id: '["m2","/wt/shop/feature"]', main: false, branch: "feature" };
+  const checkoutOf = (p) => p.tab === "b1" ? far : checkouts[p.cwd] ?? null;
+  const pr = (number) => conflicting({ number, url: `https://github.com/acme/shop/pull/${number}` });
+  const wt = (machine, path, branch) => ({ id: JSON.stringify([machine, path]), machine, path, branch, main: false });
+  const feedOf = (panes, trees, pulls, away) => gather({ panes, spaces, agents: [], checkoutOf, treesOf: () => trees, pullOf: (_r, branch) => pulls[branch] ?? null, away }).feed;
+  const here = feedOf([pane("f", "a1", { cwd: "/wt/shop/feature", branch: "feature" })], [], { feature: pr(6) });
+  assert.deepEqual(here.map(mergeClones), [[{ path: "/wt/shop/feature" }]]);
+  assert.deepEqual(feedOf([pane("f", "b1", { cwd: "/wt/shop/feature", branch: "feature" })], [], { feature: pr(6) }).map(mergeClones), [[]]);
+  const tree_ = feedOf([pane("m", "a1", { cwd: "/r/shop", branch: "main" })], [wt(null, "/wt/x", "x")], { x: pr(5) });
+  assert.deepEqual(tree_.map(mergeClones), [[{ path: "/wt/x" }]]);
+  const farTree = feedOf([pane("m", "a1", { cwd: "/r/shop", branch: "main" })], [wt("m2", "/wt/x", "x")], { x: pr(5) });
+  assert.deepEqual(farTree.map((card) => [card.place.machine, mergeClones(card)]), [["m2", []]]);
+  const github = feedOf([], [], {}, { mine: [pr(9)], review: [] })[0];
+  github.clones = [{ path: WEB, name: "web" }];
+  assert.deepEqual(mergeClones(github), [{ path: WEB, name: "web" }]);
+});
+
+test("saved trial merges keep only pull requests the sidebar still knows", () => {
+  const entry = { head: HEAD_OID, base: BASE_OID, total: null, at: NOW };
+  const merges = new Merges({ [urlOf(7)]: entry, [urlOf(8)]: entry });
+  merges.keep(new Set([urlOf(7), urlOf(9)]));
+  assert.deepEqual(merges.shown(), { [urlOf(7)]: entry });
+  const same = merges.shown();
+  merges.keep(new Set([urlOf(7)]));
+  assert.equal(merges.shown(), same);
 });
 
 const realRun = (env) => (command, args, options) => new Promise((resolve) => execFile(command, args, { cwd: options.cwd, timeout: options.timeout, env: { ...process.env, ...env } },
@@ -13616,6 +13718,62 @@ test("a conflicting card with a clone works out its files once in the open sideb
   draw(mounted.view);
   assert.equal(globalThis.ids.indexOf(away(7)), at);
   assert.equal(runs.length, 1);
+});
+
+const conflictedCard = async () => {
+  prs.feature = [open(412, { mergeable: "CONFLICTING", headRefOid: HEAD_OID })];
+  threads.PR_412 = { ...detail([true], 0), headRefOid: HEAD_OID, baseRef: { target: { oid: BASE_OID } } };
+  const mounted = await mount();
+  await mounted.tick();
+  await mounted.tick();
+  return mounted;
+};
+
+test("a conflicting card with a pane works out its files in its own checkout and shows the count in its conflicts tooltip in the open list and the hover overlay", async () => {
+  const runs = [];
+  globalThis.host.scan = async (command, args, options) => args[1] === MERGE ? (runs.push([args.slice(3), options.cwd]), treeOut("a.js", "b.js")) : (scans.push([command, args, options]), { code: 0, stdout: cloneList, stderr: "" });
+  const mounted = await conflictedCard();
+  await mounted.tick();
+  assert.deepEqual(runs, [[[BASE_OID, HEAD_OID], "/wt/shop/feature"]]);
+  for (const [place, layoutOf, mounted_] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted_()).view);
+    assert.equal(globalThis.tips.get(`${CARD}-conflicts`), "Merge conflicts with main\n2 files conflict\na.js, b.js\nResolve them before it can merge", place);
+  }
+});
+
+test("a card draws with its conflicts tooltip while its trial merge never answers, and no second trial merge starts for it meanwhile", async () => {
+  const runs = [];
+  globalThis.host.scan = (command, args, options) => args[1] === MERGE ? (runs.push(options.cwd), new Promise(() => {})) : Promise.resolve((scans.push([command, args, options]), { code: 0, stdout: cloneList, stderr: "" }));
+  const mounted = await conflictedCard();
+  await mounted.tick();
+  draw(mounted.view);
+  assert.deepEqual(runs, ["/wt/shop/feature"]);
+  assert.equal(globalThis.tips.get(`${CARD}-conflicts`), "Merge conflicts with main\nResolve them before it can merge");
+  Date.now = () => NOW + STUCK;
+  await mounted.tick();
+  draw(mounted.view);
+  assert.deepEqual(runs, ["/wt/shop/feature"]);
+  assert.equal(store.get(MERGES)["https://github.com/acme/shop/pull/412"].total, null);
+  assert.equal(globalThis.tips.get(`${CARD}-conflicts`), "Merge conflicts with main\nResolve them before it can merge");
+});
+
+test("the open sidebar drops saved trial merges of pull requests it no longer knows, and keeps the others through a failed or incomplete search and a restart", async () => {
+  const entry = { head: HEAD_OID, base: BASE_OID, total: 2, files: ["a.js", "b.js"], exact: true, at: NOW };
+  store.set(MERGES, { [urlOf(7)]: entry, [urlOf(99)]: entry });
+  found.mine = [fixParser({ mergeable: "CONFLICTING", headRefOid: HEAD_OID, baseRef: { target: { oid: BASE_OID } } })];
+  const first = await mount();
+  await first.tick();
+  await first.tick();
+  assert.deepEqual(Object.keys(store.get(MERGES)), [urlOf(7)]);
+  for (const [why, answer] of searchFailures) {
+    const recover = failSearch(answer);
+    const again = await mount();
+    await again.tick();
+    await again.tick();
+    assert.deepEqual(store.get(MERGES), { [urlOf(7)]: entry }, why);
+    recover();
+  }
 });
 
 test("a conflicting card with no clone starts no trial merge and its conflicts tooltip still says it conflicts with no count", async () => {

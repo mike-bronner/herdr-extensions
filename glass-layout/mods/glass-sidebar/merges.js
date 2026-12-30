@@ -1,9 +1,12 @@
 import { exec } from "herdr";
-import { QUICK, SAFE_BRANCH, fetchRemotes, plain } from "./clones.js";
+import { EVERY, QUICK, SAFE_BRANCH, fetchRemotes, plain } from "./clones.js";
 import { repoOf } from "./pulls.js";
+import { AT_ONCE } from "./repos.js";
 
 export const MERGES = "glass-sidebar.merges";
 export const NAMED = 3;
+export const AGAIN = EVERY;
+export const STUCK = 4 * QUICK;
 export const MERGE = [
   "unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_ATTR_SOURCE GIT_NAMESPACE GIT_REPLACE_REF_BASE",
   "objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 125",
@@ -60,8 +63,9 @@ export async function conflicted(pr, clones) {
 
 const cleanMerge = m => {
   if (!m || !oidOf(m.head) || !oidOf(m.base)) return null;
+  const at = Number.isFinite(m.at) ? m.at : 0;
   const counted = Number.isInteger(m.total) && m.total > 0 && Array.isArray(m.files) && m.files.length > 0 && m.files.length <= NAMED && m.files.every(f => typeof f === "string") && typeof m.exact === "boolean";
-  return counted ? { head: m.head, base: m.base, total: m.total, files: m.files.map(f => plain(f, 200)), exact: m.exact } : { head: m.head, base: m.base, total: null };
+  return counted ? { head: m.head, base: m.base, total: m.total, files: m.files.map(f => plain(f, 200)), exact: m.exact, at } : { head: m.head, base: m.base, total: null, at };
 };
 
 export const mergesOf = saved => saved && typeof saved === "object" && !Array.isArray(saved)
@@ -69,27 +73,58 @@ export const mergesOf = saved => saved && typeof saved === "object" && !Array.is
 
 const same = (m, pr) => Boolean(m) && m.head === pr.oid && m.base === pr.baseOid;
 export const mergeFor = (merges, pr) => pr && Object.hasOwn(merges, pr.url ?? "") && same(merges[pr.url], pr) && merges[pr.url].total ? merges[pr.url] : null;
+const settled = (m, pr, now) => same(m, pr) && (m.exact === true || now - m.at < AGAIN);
+
+const hereAt = key => {
+  const [machine, path] = JSON.parse(key);
+  return machine === null && typeof path === "string" && path.startsWith("/") ? [path] : [];
+};
+
+export function mergeClones(card) {
+  if (card.url) return card.clones ?? [];
+  const own = [...card.rows.filter(r => r.checkout && r.pr?.url === card.pr?.url).map(r => r.checkout.id), ...(card.place ? [JSON.stringify([card.place.machine ?? null, card.place.folder])] : [])];
+  return [...new Set(own.flatMap(hereAt))].map(path => ({ path }));
+}
 
 export class Merges {
   constructor(saved) {
     this.found = mergesOf(saved);
-    this.pending = new Set();
+    this.pending = new Map();
   }
 
-  due(cards) {
+  due(cards, now) {
+    for (const [url, job] of this.pending) if (now - job.at >= STUCK) {
+      this.pending.delete(url);
+      this.settle(job.pr, null, now);
+    }
     const jobs = new Map();
     for (const { pr, clones } of cards) {
-      if (!triable(pr) || !clones?.length || this.pending.has(pr.url) || jobs.has(pr.url) || same(Object.hasOwn(this.found, pr.url) ? this.found[pr.url] : null, pr)) continue;
-      jobs.set(pr.url, { pr, clones });
+      if (this.pending.size + jobs.size >= AT_ONCE) break;
+      if (!triable(pr) || !clones?.length || this.pending.has(pr.url) || jobs.has(pr.url) || settled(this.at(pr.url), pr, now)) continue;
+      jobs.set(pr.url, { pr, clones, at: now });
     }
-    for (const url of jobs.keys()) this.pending.add(url);
+    for (const [url, job] of jobs) this.pending.set(url, job);
     return [...jobs.values()];
   }
 
-  async look({ pr, clones }) {
-    const found = await conflicted(pr, clones).catch(() => null);
-    this.found = { ...this.found, [pr.url]: { head: pr.oid, base: pr.baseOid, total: found?.total ?? null, ...(found && { files: found.files, exact: found.exact }) } };
-    this.pending.delete(pr.url);
+  async look(job) {
+    const found = await conflicted(job.pr, job.clones).catch(() => null), url = job.pr.url;
+    if (this.pending.get(url) === job) this.pending.delete(url);
+    else if (this.pending.has(url) || !found?.total || !same(this.at(url), job.pr) || this.at(url).exact) return;
+    this.settle(job.pr, found, Date.now());
+  }
+
+  at(url) {
+    return Object.hasOwn(this.found, url) ? this.found[url] : null;
+  }
+
+  settle(pr, found, now) {
+    const before = this.at(pr.url), kept = found?.total ? found : same(before, pr) && before.total ? before : null;
+    this.found = { ...this.found, [pr.url]: { head: pr.oid, base: pr.baseOid, total: kept?.total ?? null, ...(kept && { files: kept.files, exact: kept.exact }), at: now } };
+  }
+
+  keep(urls) {
+    if (Object.keys(this.found).some(url => !urls.has(url))) this.found = Object.fromEntries(Object.entries(this.found).filter(([url]) => urls.has(url)));
   }
 
   shown() {

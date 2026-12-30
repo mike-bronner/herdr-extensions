@@ -1,6 +1,6 @@
 import { exec } from "herdr";
 
-const AT_ONCE = 6;
+export const AT_ONCE = 6;
 export const RETRY = 60000;
 export const WAIT = 5000;
 

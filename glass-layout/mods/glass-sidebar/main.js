@@ -7,7 +7,7 @@ import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
-import { MERGES, Merges, mergeFor, mergesOf } from "./merges.js";
+import { MERGES, Merges, mergeClones, mergeFor, mergesOf } from "./merges.js";
 import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
 
 const PARTS = ["top", "list", "peek", "ask", "clones"];
@@ -305,10 +305,17 @@ export default class GlassSidebar extends View {
       const found = this.clones.shown();
       if (this.clones.scanned && JSON.stringify(found) !== JSON.stringify(shared(CLONES))) save(CLONES, found);
     });
-    for (const job of this.merges.due(this.data().data.feed)) cx.spawn(async () => {
-      await this.merges.look(job);
+    const shareMerges = () => {
       const shown = this.merges.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(MERGES) ?? {})) save(MERGES, shown);
+    };
+    const known = new Set([...this.pulls.last.values(), ...Object.values(this.pulls.shown()), ...this.search.shown().mine, ...this.search.shown().review].map(pr => pr?.url));
+    const jobs = this.merges.due(this.data().data.feed.map(card => ({ pr: card.pr, clones: mergeClones(card) })), Date.now());
+    if (this.search.shown().me) this.merges.keep(known);
+    shareMerges();
+    for (const job of jobs) cx.spawn(async () => {
+      await this.merges.look(job);
+      shareMerges();
     });
   }
 
