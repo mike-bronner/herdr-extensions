@@ -72,7 +72,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue, HOLD, holding } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -5148,7 +5148,7 @@ test("a details call that exits non-zero with an error for one pull request keep
   await shownCard();
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
-  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null, startedBy: null, parent: null, facts: null } });
+  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null, startedBy: null, parent: null, facts: null, asked: { oid: "c0ffee", updated: NOW - 3600000 } } });
   for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   for (const words of [...counted("threads", 0, 1, 2), ...counted("behind", 0, 1, 7)]) assert.ok(!globalThis.labels.get(away(7)).includes(words), words);
 });
@@ -5212,14 +5212,14 @@ async function settledApart() {
   return mounted;
 }
 
-test("a branch read with a newer update time than the saved details runs the details query once the reads have answered, without its 3 minutes, and the card goes back to its section", async () => {
+test("a branch read with a newer update time than the saved details runs the details query once the reads have answered, without its 3 minutes, and the card keeps its section meanwhile", async () => {
   const { view, tick } = await settledApart();
   prs.feature = [waitingPull({ updatedAt: touched() })];
   Date.now = () => NOW + EVERY;
   await tick();
   assert.equal(lookups.length, 1);
   draw(view);
-  assert.equal(sectionOf(CARD), "section-idle");
+  assert.equal(sectionOf(CARD), "section-waiting");
   await tick();
   assert.equal(lookups.length, 2);
   assert.deepEqual(askedIds(lookups[1]), ["PR_412"]);
@@ -14418,4 +14418,251 @@ test("on both Glass themes the issue badge fills with a color of its own for eac
     for (const [state, color] of [["open", "GREEN"], ["completed", "PURPLE"], ["not_planned", "GRAY"], ["duplicate", "GRAY"]]) assert.equal(fillOf(badge(t, { state, status: null }, `${name}-${state}`)), fills.get(color), `${name} ${state}`);
     assert.equal(fillOf(badge(t, {}, `${name}-unknown`)), undefined, name);
   }
+});
+
+const HELD_CHECKS = {
+  "passing checks": { statusCheckRollup: [namedRun("Build", "SUCCESS", ranAt(5))], ...gate({ rules: [mustRule("Build")] }) },
+  "an optional failure": { statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))], ...gate({ rules: [mustRule("Build")] }) },
+};
+const cardNow = () => ({ section: sectionOf(CARD), label: globalThis.labels.get(CARD), shown: globalThis.ids.filter((id) => id?.startsWith(`${CARD}-`)), tips: [...globalThis.tips].filter(([id]) => id.startsWith(`${CARD}-`)) });
+const cardPull = (view) => view.data().data.feed.find((c) => c.key === "space:s2").pr;
+async function heldApart(extra, pull = waitingPull) {
+  livePanes = livePanes.filter((p) => p.pane !== "p7");
+  prs.feature = [pull(extra)];
+  threads.PR_412 = detail([], 0);
+  const mounted = await mount();
+  await mounted.tick();
+  Date.now = () => NOW + LATER;
+  await mounted.tick();
+  draw(mounted.view);
+  return { ...mounted, before: cardNow() };
+}
+async function changedOnGitHub(mounted, pr) {
+  const held = holdDetails();
+  prs.feature = [pr];
+  Date.now = () => NOW + EVERY;
+  await mounted.tick();
+  await mounted.tick();
+  assert.equal(store.get(PULLS)[FEATURE_PR].updated, NOW + 1000);
+  assert.equal(held.held.length, 1);
+  return held;
+}
+const answerHeld = async (release) => {
+  release();
+  for (let i = 0; i < 3; i++) await settle();
+};
+
+for (const [why, extra] of Object.entries(HELD_CHECKS)) {
+  test(`with ${why}, a branch read with a newer last update for the same head commit leaves the card's checks mark, rings, tooltips, spoken label and section as they were until the details query answers`, async () => {
+    const mounted = await heldApart(extra);
+    assert.equal(mounted.before.section, WAITING);
+    const { release } = await changedOnGitHub(mounted, waitingPull({ ...extra, updatedAt: touched() }));
+    draw(mounted.view);
+    assert.deepEqual(cardNow(), mounted.before);
+    await answerHeld(release);
+    assert.equal(store.get(DETAILS)[SHOP_412].facts.updated, NOW + 1000);
+    draw(mounted.view);
+    assert.deepEqual(cardNow(), mounted.before);
+  });
+
+  test(`with ${why}, a branch read with a new head commit leaves the card as it was until the details query answers`, async () => {
+    const mounted = await heldApart(extra);
+    const { release } = await changedOnGitHub(mounted, waitingPull({ ...extra, headRefOid: "beef", updatedAt: touched() }));
+    draw(mounted.view);
+    assert.deepEqual(cardNow(), mounted.before);
+    await answerHeld(release);
+    assert.equal(store.get(DETAILS)[SHOP_412].facts.oid, "beef");
+    draw(mounted.view);
+    assert.equal(sectionOf(CARD), WAITING);
+  });
+}
+
+const APPROVED_PULL = { reviewDecision: "APPROVED", latestReviews: [review("ada", "APPROVED")], statusCheckRollup: [namedRun("Build", "SUCCESS", ranAt(5))], ...gate() };
+const approvedOn = (extra) => open(412, { ...APPROVED_PULL, ...extra });
+const readsApproved = () => [globalThis.labels.get(CARD), ...[...globalThis.tips].filter(([id]) => id.startsWith(`${CARD}-`)).map(([, tip]) => tip)].some((words) => words.includes(REASON.ready) || words.includes(faceLabel({ name: "ada", state: "approved" })));
+
+test("after a new head commit whose approval GitHub dismissed, a held card that was ready to merge reads neither ready to merge nor approved, in its review, its marks, its tooltips or its spoken label", async () => {
+  const mounted = await heldApart({}, approvedOn);
+  assert.equal(cardPull(mounted.view).review, "approved");
+  assert.equal(readsApproved(), true);
+  await changedOnGitHub(mounted, approvedOn({ headRefOid: "beef", updatedAt: touched(), reviewDecision: "REVIEW_REQUIRED", latestReviews: [review("ada", "DISMISSED")] }));
+  draw(mounted.view);
+  assert.notEqual(cardPull(mounted.view).review, "approved");
+  assert.notEqual(mounted.view.data().data.feed.find((c) => c.key === "space:s2").reason, "ready");
+  assert.equal(readsApproved(), false);
+});
+
+test("after a new head commit whose approval GitHub keeps, the held card keeps the reviewer's approved ring from the branch read and still does not read as ready to merge before the answer", async () => {
+  const mounted = await heldApart({}, approvedOn);
+  const { release } = await changedOnGitHub(mounted, approvedOn({ headRefOid: "beef", updatedAt: touched() }));
+  draw(mounted.view);
+  const pr = cardPull(mounted.view);
+  assert.deepEqual(pr.reviewers.map((r) => [r.name, r.state]), [["ada", "approved"]]);
+  assert.equal(pr.quorum, false);
+  assert.notEqual(pr.review, "approved");
+  assert.ok(!globalThis.labels.get(CARD).includes(REASON.ready));
+  await answerHeld(release);
+  draw(mounted.view);
+  assert.ok(globalThis.labels.get(CARD).includes(REASON.ready));
+});
+
+test("for the same head commit, a held approved card stays ready to merge, because the approval is for that commit", async () => {
+  const mounted = await heldApart({}, approvedOn);
+  await changedOnGitHub(mounted, approvedOn({ updatedAt: touched() }));
+  draw(mounted.view);
+  assert.deepEqual(cardNow(), mounted.before);
+  assert.equal(cardPull(mounted.view).review, "approved");
+});
+
+test("when the held card's details answer, it shows the new facts at once, and a new failure of a required check moves it to Idle with its red checks mark", async () => {
+  const extra = HELD_CHECKS["passing checks"];
+  const mounted = await heldApart(extra);
+  const { release } = await changedOnGitHub(mounted, waitingPull({ ...extra, headRefOid: "beef", updatedAt: touched() }));
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), WAITING);
+  prs.feature = [waitingPull({ ...extra, statusCheckRollup: [namedRun("Build", "FAILURE", ranAt(1))], headRefOid: "beef", updatedAt: touched() })];
+  await answerHeld(release);
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.equal(shownChecks(cardPull(mounted.view)), "failing");
+  assert.deepEqual(cardPull(mounted.view).failedChecks, ["Build"]);
+  assert.ok(globalThis.ids.includes(`${CARD}-checks`));
+});
+
+test("a failure of a required check that the branch read itself sees shows at once during a hold, and stays after the answer", async () => {
+  const extra = HELD_CHECKS["passing checks"];
+  const mounted = await heldApart(extra);
+  const failed = { ...extra, statusCheckRollup: [namedRun("Build", "FAILURE", ranAt(1))], headRefOid: "beef", updatedAt: touched() };
+  const { release } = await changedOnGitHub(mounted, waitingPull(failed));
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.equal(shownChecks(cardPull(mounted.view)), "failing");
+  await answerHeld(release);
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+test("once the hold's time limit passes with no answer, the card follows today's rules again, and the view asks to redraw by itself at that moment", async () => {
+  const extra = HELD_CHECKS["an optional failure"];
+  const mounted = await heldApart(extra);
+  await changedOnGitHub(mounted, waitingPull({ ...extra, updatedAt: touched() }));
+  let redraws = 0;
+  mounted.cx.notify = () => redraws++;
+  Date.now = () => NOW + EVERY + HOLD - 1;
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), WAITING);
+  await mounted.tick();
+  const early = redraws;
+  Date.now = () => NOW + EVERY + HOLD;
+  await mounted.tick();
+  assert.ok(redraws > early);
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.equal(shownChecks(cardPull(mounted.view)), "failing");
+});
+
+test("after a restart in the middle of a hold, the card stays held, a failed details query ends the hold at once, and a restart after the time limit shows today's rules", async () => {
+  const extra = HELD_CHECKS["an optional failure"];
+  const first = await heldApart(extra);
+  await changedOnGitHub(first, waitingPull({ ...extra, updatedAt: touched() }));
+  Date.now = () => NOW + EVERY + 1000;
+  const restarted = await mount();
+  draw(restarted.view);
+  assert.deepEqual(cardNow(), first.before);
+  const late = await mount();
+  Date.now = () => NOW + EVERY + HOLD;
+  draw(late.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  Date.now = () => NOW + EVERY + 1000;
+  const real = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => (asksDetails(command, args) ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }) : real(command, args, options));
+  const failing = await mount();
+  draw(failing.view);
+  assert.equal(sectionOf(CARD), WAITING);
+  const asked = lookups.length;
+  for (let i = 0; i < 3; i++) await failing.tick();
+  assert.ok(lookups.length > asked);
+  draw(failing.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+test("after a details answer that still does not match the branch read, the card follows today's rules at once", async () => {
+  const extra = HELD_CHECKS["an optional failure"];
+  const mounted = await heldApart(extra);
+  const { release } = await changedOnGitHub(mounted, waitingPull({ ...extra, updatedAt: touched() }));
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), WAITING);
+  prs.feature = [waitingPull(extra)];
+  await answerHeld(release);
+  assert.equal(store.get(DETAILS)[SHOP_412].facts.updated, NOW - 3600000);
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+test("during a hold the open sidebar, the hover overlay and the rail show what they showed before the change", async () => {
+  const extra = HELD_CHECKS["an optional failure"];
+  const mounted = await heldApart(extra);
+  const places = async () => {
+    shownLayout = tree();
+    draw(mounted.view);
+    const list = cardNow();
+    shownLayout = tree(RAIL);
+    draw(mounted.view);
+    const rail = { tiles: railTiles(), label: globalThis.labels.get("rail-pr-space:s2") };
+    const peek = await mount("peek", { overlay: "o1" });
+    draw(peek.view);
+    return { list, rail, peek: cardNow() };
+  };
+  const before = await places();
+  assert.equal(before.peek.section, WAITING);
+  shownLayout = tree();
+  await changedOnGitHub(mounted, waitingPull({ ...extra, updatedAt: touched() }));
+  assert.deepEqual(await places(), before);
+});
+
+test("holding needs earlier facts, a branch read that saw the change within the time limit, and no answer yet for that head commit and last update", () => {
+  const pr = { oid: "beef", updated: NOW + 1000, seen: NOW, reviewers: [] };
+  const facts = { reviewers: [], updated: NOW - 1, oid: "c0ffee", quorum: true };
+  assert.equal(holding(pr, facts, null, NOW), true);
+  assert.equal(holding(pr, facts, { oid: "c0ffee", updated: NOW - 1 }, NOW), true);
+  assert.equal(holding(pr, null, null, NOW), false, "no earlier facts");
+  assert.equal(holding(pr, facts, { oid: "beef", updated: NOW + 1000 }, NOW), false, "answered for this version");
+  assert.equal(holding(pr, facts, null, NOW + HOLD - 1), true);
+  assert.equal(holding(pr, facts, null, NOW + HOLD), false, "time limit");
+  assert.equal(holding(pr, facts, null, NOW - 1), false, "seen in the future");
+  const { seen, ...unseen } = pr;
+  assert.equal(holding(unseen, facts, null, NOW), false, "never seen change");
+  assert.equal(holding({ ...pr, oid: "c0ffee", updated: NOW - 1 }, facts, null, NOW), false, "facts current");
+});
+
+test("a held new head commit never counts the earlier commit's approvals: the quorum reads as not met, and an approved reviewer keeps the ring only while the branch read still lists them approved", () => {
+  const facts = { reviewers: [{ name: "ada", state: "approved" }, { name: "bob", state: "approved" }, { name: "cy", state: "waiting" }], checks: "passing", updated: NOW - 1, oid: "c0ffee", quorum: true, wholeReviews: true, namedRequests: true };
+  const pr = { oid: "beef", updated: NOW, decision: "APPROVED", checks: null, reviewers: [{ name: "ada", state: "approved" }, { name: "bob", state: "waiting" }] };
+  const held = withFacts(pr, facts, true);
+  assert.deepEqual(held.reviewers, [{ name: "ada", state: "approved" }, { name: "bob", state: "waiting" }, { name: "cy", state: "waiting" }]);
+  assert.deepEqual([held.quorum, held.review, held.checks], [false, null, "passing"]);
+  const same = withFacts({ ...pr, oid: "c0ffee" }, facts, true);
+  assert.deepEqual([same.reviewers, same.quorum, same.review], [facts.reviewers, true, "approved"]);
+  assert.equal(withFacts(pr, facts), pr);
+});
+
+test("a branch read stamps when it first saw each head commit and last update, keeps that time while they stay, and stamps none on its first read of a branch", async () => {
+  prs.feature = [open(412)];
+  const pulls = new Pulls();
+  const head = { key: FEATURE_PR, machine: null, cwd: "/wt/shop/feature", branch: "feature" };
+  await pulls.look(head);
+  assert.equal(pulls.shown()[FEATURE_PR].seen, undefined);
+  prs.feature = [open(412, { updatedAt: touched() })];
+  Date.now = () => NOW + EVERY;
+  await pulls.look(head);
+  assert.equal(pulls.shown()[FEATURE_PR].seen, NOW + EVERY);
+  Date.now = () => NOW + 2 * EVERY;
+  await pulls.look(head);
+  assert.equal(pulls.shown()[FEATURE_PR].seen, NOW + EVERY);
+  const restarted = new Pulls(pulls.shown());
+  prs.feature = [open(412, { headRefOid: "beef", updatedAt: touched(2) })];
+  Date.now = () => NOW + 3 * EVERY;
+  await restarted.look(head);
+  assert.equal(restarted.shown()[FEATURE_PR].seen, NOW + 3 * EVERY);
+  assert.equal(pullOf(restarted.shown(), SHOP, "feature").seen, NOW + 3 * EVERY);
 });

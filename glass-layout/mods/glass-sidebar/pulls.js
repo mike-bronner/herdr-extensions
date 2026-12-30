@@ -300,6 +300,7 @@ function cleanPull(pr) {
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees), ...(oidOf(pr.baseOid) && { baseOid: pr.baseOid }),
+    ...(Number.isFinite(pr.seen) && { seen: pr.seen }),
   };
 }
 
@@ -431,9 +432,11 @@ export function readDetails(text, asked) {
 export function detailOf(saved, url) {
   const seen = saved && typeof saved === "object" && typeof url === "string" && Object.hasOwn(saved, url) ? saved[url] : null;
   const addressed = Array.isArray(seen?.addressed) && seen.addressed.every(who => typeof who === "string" && loginKey(who) === who) ? [...seen.addressed] : null;
-  const linked = linkedIn(seen?.linked);
-  return { threads: count(seen?.threads), behind: count(seen?.behind), addressed, startedBy: startedIn(seen?.startedBy), parent: parentIn(seen?.parent), facts: factsIn(seen?.facts), ...(linked && { linked }) };
+  const linked = linkedIn(seen?.linked), asked = versionIn(seen?.asked);
+  return { threads: count(seen?.threads), behind: count(seen?.behind), addressed, startedBy: startedIn(seen?.startedBy), parent: parentIn(seen?.parent), facts: factsIn(seen?.facts), ...(linked && { linked }), ...(asked && { asked }) };
 }
+
+const versionIn = v => v && typeof v === "object" && named(v.oid) && Number.isFinite(v.updated) ? { oid: v.oid, updated: v.updated } : null;
 
 const startedIn = s => s && typeof s === "object" && Array.isArray(s.people) && s.people.every(p => named(p?.name) && count(p.count) > 0) && count(s.unknown) !== null
   ? { people: s.people.map(p => ({ name: p.name, count: p.count })), unknown: s.unknown } : null;
@@ -444,15 +447,27 @@ const factsIn = facts => facts && typeof facts === "object" && (facts.reviewers 
   ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, trunk: named(facts.trunk), updated: facts.updated, oid: facts.oid, ...(oidOf(facts.baseOid) && { baseOid: facts.baseOid }) } : null;
 
 const current = (pr, facts) => Boolean(facts) && facts.oid === pr.oid && Number.isFinite(pr.updated) && facts.updated >= pr.updated;
-export const withFacts = (pr, facts) => {
-  if (!current(pr, facts)) return pr;
-  const reviewers = facts.reviewers ?? pr.reviewers;
+export const HOLD = 120000;
+export const holdsAt = (pr, now) => Number.isFinite(pr?.seen) && now >= pr.seen && now - pr.seen < HOLD;
+const answeredFor = (pr, asked) => Boolean(asked) && asked.oid === pr.oid && asked.updated >= pr.updated;
+export const holding = (pr, facts, asked, now) => Boolean(facts) && named(pr?.oid) && Number.isFinite(pr.updated) && !current(pr, facts) && holdsAt(pr, now) && !answeredFor(pr, asked);
+const approvedNow = (pr, r) => r.state !== "approved" || pr.reviewers.some(b => b.name === r.name && b.state === "approved") ? [r] : pr.reviewers.filter(b => b.name === r.name);
+const renewed = (pr, facts) => facts.oid === pr.oid ? facts.reviewers : facts.reviewers.flatMap(r => approvedNow(pr, r));
+export const withFacts = (pr, facts, held = false) => {
+  if (!current(pr, facts) && !held) return pr;
+  const reviewers = facts.reviewers ? renewed(pr, facts) : pr.reviewers, quorum = facts.oid !== pr.oid && facts.quorum === true ? false : facts.quorum;
   const both = key => pr.checks !== "failing" ? facts[key] ?? null : Array.isArray(pr[key]) && Array.isArray(facts[key]) ? [...new Set([...pr[key], ...facts[key]])] : null;
   const failures = !Array.isArray(facts.failedChecks) ? {} : { failedChecks: both("failedChecks"), testChecks: both("testChecks"), otherChecks: facts.otherChecks ?? null };
-  return { ...pr, reviewers, quorum: facts.quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests, ...(facts.baseOid && { baseOid: facts.baseOid }) };
+  return { ...pr, reviewers, quorum: quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests, ...(facts.baseOid && { baseOid: facts.baseOid }) };
 };
 
 export const LAST = 200;
+const sameVersion = (a, b) => a.oid === b.oid && a.updated === b.updated && a.url === b.url;
+const seenSince = (pr, before, now) => {
+  if (!pr || !before) return pr;
+  const seen = sameVersion(pr, before) ? before.seen : now;
+  return Number.isFinite(seen) ? { ...pr, seen } : pr;
+};
 
 export class Pulls {
   constructor(saved = null) {
@@ -479,7 +494,7 @@ export class Pulls {
     let found = null;
     try {
       const r = await exec("gh", ["pr", "list", "--state", "open", `--head=${branch}`, "--json", FIELDS], { cwd, on: machine, timeout: 20000 });
-      if (r.code === 0) found = { pr: keptConflicts(readPull(r.stdout, branch), this.last.get(key) ?? null, Date.now(), rivals()) };
+      if (r.code === 0) found = { pr: keptConflicts(seenSince(readPull(r.stdout, branch), this.known.get(key)?.pr ?? this.last.get(key) ?? null, Date.now()), this.last.get(key) ?? null, Date.now(), rivals()) };
     } catch {}
     if (found) this.remember(key, found.pr);
     this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found ? EVERY : RETRY });
@@ -597,6 +612,7 @@ export class Details extends Search {
     super();
     this.found = {};
     this.tried = new Set();
+    this.asking = new Map();
     this.unscoped = null;
   }
 
@@ -604,10 +620,11 @@ export class Details extends Search {
     const seen = local.filter(pr => pr?.url && pr.id && (pr.fork || pr.base) && named(pr.oid) && Number.isFinite(pr.updated)), fresh = seen.some(pr => !this.tried.has(versionOf(pr)) && !current(pr, detailOf(this.found, pr.url).facts));
     if (!(fresh || this.at === null || now - this.at >= this.wait) || !this.take()) return false;
     this.tried = new Set(seen.map(versionOf));
+    this.asking = new Map([...seen].sort((a, b) => a.updated - b.updated).map(pr => [pr.url, { oid: pr.oid, updated: pr.updated }]));
     return true;
   }
 
-  async look(groups, seen = this.found) {
+  async look(groups, seen = this.found, asking = this.asking) {
     const found = {};
     for (const asked of groups) {
       try {
@@ -622,6 +639,7 @@ export class Details extends Search {
         Object.assign(found, readDetails(r.stdout, asked));
       } catch {}
     }
+    for (const [url, version] of asking) if (Object.hasOwn(found, url)) found[url] = { ...found[url], asked: version };
     this.found = found;
     this.at = Date.now();
     this.pending = false;
