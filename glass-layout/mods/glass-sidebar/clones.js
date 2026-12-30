@@ -128,6 +128,13 @@ export function plain(text, max) {
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : chars.join("");
 }
 
+export function tail(path, max) {
+  const chars = [...plain(path, Infinity)];
+  if (chars.length <= max) return chars.join("");
+  const end = chars.slice(1 - max).join(""), at = end.indexOf("/");
+  return `…${at >= 0 && at < end.length - 1 ? end.slice(at) : end}`;
+}
+
 const ownerOf = head => String(head ?? "").split("/")[0].toLowerCase();
 
 export function question({ number, title, head, branch }) {

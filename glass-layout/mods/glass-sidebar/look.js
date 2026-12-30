@@ -2,7 +2,7 @@ import { div, svg, image, PathBuilder } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, h_flex } from "gpui-base";
 import { HALO, PALETTE, markFill, markInk } from "./model.js";
 import { checkGroups } from "./pulls.js";
-import { plain } from "./clones.js";
+import { plain, tail } from "./clones.js";
 
 export { HALO };
 const CLEAR = "#00000000";
@@ -194,19 +194,24 @@ export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(
 export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;
 export const assignedWords = pr => pr.assignees?.length ? `assigned to ${pr.assignees.join(", ")}` : null;
 
-const SHOWN = 3;
+const SHOWN = 3, LINE = 120, NAME = 40;
 export const OPEN_TIP = "Click to open in the browser";
 export const upper = text => text && `${text[0].toUpperCase()}${text.slice(1)}`;
-const tip = lines => lines.filter(Boolean).map(line => plain(line, 120)).join("\n");
-const listed = (names, total = names.length) => [names.slice(0, SHOWN).map(name => plain(name, 40)).join(", "), total > SHOWN ? `and ${total - SHOWN} more` : null].filter(Boolean).join(" ");
+const tip = lines => lines.filter(Boolean).map(line => plain(line, LINE)).join("\n");
+const andMore = rest => `and ${rest} more`;
+function listed(lead, names, { total = names.length, fit = plain, more = andMore } = {}) {
+  const shown = names.slice(0, SHOWN), rest = total - shown.length, after = rest > 0 ? ` ${more(rest)}` : "";
+  const width = Math.min(NAME, Math.floor((LINE - [...lead].length - [...after].length - 2 * (shown.length - 1)) / shown.length));
+  return `${lead}${shown.map(name => fit(name, width)).join(", ")}${after}`;
+}
 
 export function checksTip(pr, shown) {
   if (shown === "passing") return "All checks passed";
   if (shown === "running") return "Checks still running";
   const { known, blocking, optional } = checkGroups(pr);
   return tip([shown === "warning" ? "Only optional checks failing" : "Checks failing",
-    blocking.length ? `${known ? "Blocking" : "Failing"}: ${listed(blocking)}` : null,
-    optional.length ? `Not blocking: ${listed(optional)}` : null,
+    blocking.length ? listed(`${known ? "Blocking" : "Failing"}: `, blocking) : null,
+    optional.length ? listed("Not blocking: ", optional) : null,
     !known && blocking.length ? "Not known yet which ones block" : null,
     pr.otherChecks === "running" ? "Other checks still running" : null]);
 }
@@ -215,11 +220,12 @@ const parentIn = pr => pr.parent && pr.parent.branch === pr.base ? pr.parent : n
 export const stackTip = pr => tip([parentIn(pr) ? `Stacked on #${pr.parent.number}: ${plain(pr.parent.title, 80)}` : upper(stackWords(pr)), `Merges into ${pr.base}, not ${pr.trunk}`]);
 const conflictWords = ({ total, exact }, base) => `${many(total, "file")} ${total === 1 ? "conflicts" : "conflict"}${exact ? "" : ` with the local copy of ${base}, which may be out of date`}`;
 export const conflictsTip = (pr, merge = null) => tip([pr.base ? `Merge conflicts with ${pr.base}` : "Merge conflicts",
-  merge ? conflictWords(merge, pr.base) : null, merge ? listed(merge.files, merge.total) : null, "Resolve them before it can merge"]);
+  merge ? conflictWords(merge, pr.base) : null, merge ? listed("", merge.files, { total: merge.total, fit: tail }) : null, "Resolve them before it can merge"]);
 const startedIn = pr => pr.startedBy && pr.startedBy.people.reduce((sum, p) => sum + p.count, pr.startedBy.unknown) === pr.threads ? pr.startedBy : null;
+const starter = (p, width) => { const count = ` (${p.count})`; return `${plain(p.name, Math.max(1, width - count.length))}${count}`; };
+const morePeople = rest => `and ${rest} more ${rest === 1 ? "person" : "people"}`;
 function startedWords({ people, unknown }) {
-  const rest = people.length - SHOWN;
-  return [people.length ? `Started by ${people.slice(0, SHOWN).map(p => `${plain(p.name, 40)} (${p.count})`).join(", ")}${rest > 0 ? ` and ${rest} more ${rest === 1 ? "person" : "people"}` : ""}` : null,
+  return [people.length ? listed("Started by ", people, { fit: starter, more: morePeople }) : null,
     unknown ? `${many(unknown, "thread")} by an author not known` : null];
 }
 export const threadsTip = pr => tip([upper(threadWords(pr)).replace("thread", "review thread"), ...(startedIn(pr) ? startedWords(pr.startedBy) : [])]);
@@ -230,7 +236,7 @@ export const issueTip = issue => tip([`Closes issue #${issue.number} in ${repoIn
 export function prTip(pr, extra = []) {
   return tip([upper(prLabel(pr)), pr.branch && pr.base ? `${pr.branch} into ${pr.base}` : pr.base ? `Into ${pr.base}` : null,
     pr.additions == null || pr.deletions == null ? null : `+${pr.additions} \u2212${pr.deletions} lines`, upper(behindWords(pr)),
-    extra.length ? `Also ${listed(extra.map(more => `#${more.number}`))}` : null, pr.url ? OPEN_TIP : null]);
+    extra.length ? listed("Also ", extra.map(more => `#${more.number}`)) : null, pr.url ? OPEN_TIP : null]);
 }
 
 export const faceTip = r => tip([faceLabel(r)]);
@@ -238,5 +244,5 @@ export const authorTip = pr => tip([`Author: ${pr.author}`]);
 export const STATUS_TIP = { blocked: "An agent needs you", working: "An agent is working", done: "An agent is done" };
 
 export function tipped(id, label, words, el) {
-  return div().id(id).flex_none().accessibility_label(label).tooltip(words).child(el);
+  return div().id(id).flex_none().accessibility_label(label).tooltip(tip([words])).child(el);
 }

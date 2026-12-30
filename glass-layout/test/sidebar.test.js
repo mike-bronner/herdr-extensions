@@ -6615,6 +6615,34 @@ test("each reviewer face's tooltip gives the login and the review state, and the
   assert.equal(globalThis.tips.get(`${away(7)}-away`), AWAY);
 });
 
+test("the agent mark's tooltip takes control and bidi characters out of the program name and cuts a long one short, like every other tooltip line", async () => {
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, program: agent({ name: `evil\u202e\nInjected${"n".repeat(300)}`, key: "codex", icon: "icons/codex.svg" }) } : p));
+  prs.feature = [open(412)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const words = globalThis.tips.get(`${CARD}-session`);
+  assert.ok(words.startsWith("Evil Injectednnn") && words.endsWith("…") && [...words].length <= 120, words);
+  assert.ok(!/[\u202e\n]/.test(words), words);
+});
+
+test("a PR badge whose address the sidebar does not accept opens nothing on a click and its tooltip does not offer a click, in the open list and the hover overlay", async () => {
+  for (const url of ["javascript:alert(412)", "http://github.com/acme/shop/pull/412", "https://github.com/acme/shop/pull/413"]) {
+    prs.feature = [open(412, { url })];
+    for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+      shownLayout = layoutOf();
+      const { view, tick } = await mounted();
+      await tick();
+      draw(view);
+      const id = `${CARD}-pr`, at = `${url} in ${place}`;
+      assert.ok(globalThis.ids.includes(id), at);
+      assert.equal(globalThis.clicks.get(id), undefined, at);
+      assert.ok(!globalThis.logs.get(id).some(([k, v]) => k === "role" && v === "link" || k === "on_mouse_down"), at);
+      assert.ok(!globalThis.tips.get(id).includes(OPEN_TIP), at);
+    }
+  }
+});
+
 const { ADD, CLONES, Clones, FETCH, OPENING, QUICK, SCAN, SCRIPT, SETTLE, addressOf, clonesFor, folderName, readClones, slug, worktreePath, worktreeRoot } = await import("../mods/glass-sidebar/clones.js");
 const { OPENING: OPENING_WORDS, WORKTREE } = await import("../mods/glass-sidebar/look.js");
 const promisesWorktree = (id) => globalThis.labels.get(id)?.includes(WORKTREE) === true;
@@ -13354,9 +13382,34 @@ test("the conflicts tooltip gives how many files conflict and names the first th
   assert.equal(conflictsTip(pr, { total: 1, files: ["app.js"], exact: true }), "Merge conflicts with main\n1 file conflicts\napp.js\nResolve them before it can merge");
   assert.equal(conflictsTip(pr, { total: 5, files: ["a.js", "b.js", "c.js"], exact: true }), "Merge conflicts with main\n5 files conflict\na.js, b.js, c.js and 2 more\nResolve them before it can merge");
   assert.equal(conflictsTip(pr, { total: 2, files: ["a.js", "b.js"], exact: false }), "Merge conflicts with main\n2 files conflict with the local copy of main, which may be out of date\na.js, b.js\nResolve them before it can merge");
-  const lines = conflictsTip(pr, { total: 1, files: [`src/\u202eevil\nInjected/${"n".repeat(300)}`], exact: true }).split("\n");
+  const lines = conflictsTip(pr, { total: 1, files: [`src/${"n".repeat(300)}/\u202eevil\nInjected.js`], exact: true }).split("\n");
   assert.equal(lines.length, 4);
-  assert.ok(lines[2].startsWith("src/evil Injected/nnn") && lines[2].endsWith("…") && [...lines[2]].length <= 40 && !lines[2].includes("\u202e"), lines[2]);
+  assert.equal(lines[2], "…/evil Injected.js");
+});
+
+test("a checks, threads or conflicts tooltip with more names than it shows, each as long as a name can be, keeps the three names it shows and ends the line with how many more there are", () => {
+  const long = (c) => c.repeat(300), names = ["a", "b", "c", "d", "e"].map(long);
+  const ends = (line, more) => {
+    assert.ok(line.endsWith(more) && [...line].length <= 120, line);
+    for (const c of ["a", "b", "c"]) assert.ok(line.includes(c.repeat(10)), `${c} in ${line}`);
+  };
+  ends(checksTip(failing(names, { mustPass: names }), "failing").split("\n")[1], " and 2 more");
+  ends(checksTip(failing(names, { mustPass: [], testChecks: [] }), "warning").split("\n")[1], " and 2 more");
+  const people = names.map((name, i) => ({ name, count: 5 - i }));
+  ends(threadsTip({ threads: 15, startedBy: { people, unknown: 0 } }).split("\n")[1], " and 2 more people");
+  ends(conflictsTip({ base: "main" }, { total: 7, files: ["a", "b", "c"].map((c) => `src/${c.repeat(200)}`), exact: true }).split("\n")[2], " and 4 more");
+});
+
+test("the conflicts tooltip shortens a long file path from its start, so the file name stays readable, and a trial merge keeps the end of a long path", () => {
+  const files = ["rich-editor.js", "markdown-editor.js", "file-upload.js"].map((name) => `public/vendor/filament/js/filament/forms/components/${name}`);
+  const line = conflictsTip({ base: "main" }, { total: 3, files, exact: true }).split("\n")[2];
+  const shown = line.split(", ");
+  assert.equal(shown.length, 3, line);
+  shown.forEach((path, i) => assert.ok(path.startsWith("…/") && path.endsWith(`/${files[i].split("/").pop()}`) && [...path].length <= 40, path));
+  assert.equal(conflictsTip({ base: "main" }, { total: 1, files: ["src/app.js"], exact: true }).split("\n")[2], "src/app.js");
+  assert.equal(conflictsTip({ base: "main" }, { total: 1, files: [`${"n".repeat(60)}.js`], exact: true }).split("\n")[2], `…${"n".repeat(36)}.js`);
+  const kept = readMerge(treeOut(`${"dir/".repeat(80)}app.js`)).files[0];
+  assert.ok(kept.startsWith("…/") && kept.endsWith("/dir/app.js") && [...kept].length <= 200, kept);
 });
 
 test("a trial merge's answer gives the conflicting files once each, a clean merge gives no count, and a missing commit, an error, an old git or output without a tree reads as unknown", () => {

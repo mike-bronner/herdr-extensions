@@ -1,5 +1,5 @@
 import { exec } from "herdr";
-import { EVERY, QUICK, SAFE_BRANCH, fetchRemotes, plain } from "./clones.js";
+import { EVERY, QUICK, SAFE_BRANCH, fetchRemotes, tail } from "./clones.js";
 import { repoOf } from "./pulls.js";
 import { AT_ONCE } from "./repos.js";
 
@@ -29,7 +29,7 @@ export function readMerge(r) {
   const [tree, ...rest] = String(r?.stdout ?? "").split("\0");
   if (r?.code !== 1 || !OID.test(tree)) return null;
   const files = [...new Set(rest.filter(Boolean))];
-  return files.length ? { total: files.length, files: files.slice(0, NAMED).map(file => plain(file, 200)) } : null;
+  return files.length ? { total: files.length, files: files.slice(0, NAMED).map(file => tail(file, 200)) } : null;
 }
 
 const merged = (path, base, head) => exec("sh", ["-c", MERGE, "sh", base, head], { cwd: path, on: null, timeout: QUICK }).then(readMerge, () => null);
@@ -65,7 +65,7 @@ const cleanMerge = m => {
   if (!m || !oidOf(m.head) || !oidOf(m.base)) return null;
   const at = Number.isFinite(m.at) ? m.at : 0;
   const counted = Number.isInteger(m.total) && m.total > 0 && Array.isArray(m.files) && m.files.length > 0 && m.files.length <= NAMED && m.files.every(f => typeof f === "string") && typeof m.exact === "boolean";
-  return counted ? { head: m.head, base: m.base, total: m.total, files: m.files.map(f => plain(f, 200)), exact: m.exact, at } : { head: m.head, base: m.base, total: null, at };
+  return counted ? { head: m.head, base: m.base, total: m.total, files: m.files.map(f => tail(f, 200)), exact: m.exact, at } : { head: m.head, base: m.base, total: null, at };
 };
 
 export const mergesOf = saved => saved && typeof saved === "object" && !Array.isArray(saved)
