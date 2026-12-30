@@ -14354,6 +14354,11 @@ test("a card's issue badge shows the cleaned issue title first in its hover card
       shownLayout = layoutOf();
       draw((await mounted()).view);
       const id = `${CARD}-issue`, [first, ...rest] = cardLines(id), said = globalThis.labels.get(id);
+      const hover = kids(rowsOf(CARD)[2]).find((part) => part[0][0] === "hover_card"), slot = (name) => hover.filter(([k]) => k === name).map(([, el]) => logOf(el));
+      assert.deepEqual([slot("trigger").length, slot("content").length], [1, 1], place);
+      assert.ok(slot("trigger")[0].some(([k, v]) => k === "id" && v === id), place);
+      assert.equal(slot("content")[0], globalThis.logs.get(`${id}-tip`), place);
+      assert.ok(!hover.some(([k]) => k === "child" || k === "children"), place);
       assert.deepEqual(rest, ["Closes issue #99 in acme/shop", "In Review on Code Commandos", OPEN_TIP], place);
       assert.deepEqual(textsIn(globalThis.logs.get(`${id}-title`)), [first], place);
       assert.ok(!globalThis.tips.has(id), place);
