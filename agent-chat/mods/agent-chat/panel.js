@@ -44,6 +44,8 @@ export function utf8Length(text) {
   return bytes;
 }
 
+const blank = (line) => /^[ \t]*$/.test(line);
+
 function ticksAt(text, at) {
   let end = at;
   while (text[end] === "`") end += 1;
@@ -113,7 +115,7 @@ function escapeBlock(block) {
 
 function fenceAt(fence, line) {
   const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-  if (fence) return { code: true, fence: open && open[1][0] === fence[0] && open[1].length >= fence.length && !line.slice(open[0].length).trim() ? null : fence };
+  if (fence) return { code: true, fence: open && open[1][0] === fence[0] && open[1].length >= fence.length && blank(line.slice(open[0].length)) ? null : fence };
   const fenced = open && !(open[1][0] === "`" && line.slice(open[0].length).includes("`"));
   return { code: Boolean(fenced), fence: fenced ? open[1] : null };
 }
@@ -121,20 +123,20 @@ function fenceAt(fence, line) {
 export function inert(markdown) {
   if (typeof markdown !== "string") return "";
   let fence = null;
-  const lines = markdown.split("\n").map((line) => {
+  const lines = split(markdown).map((line) => {
     const at = fenceAt(fence, line);
     fence = at.fence;
     return { line, code: at.code };
   });
   const out = [];
   for (let at = 0; at < lines.length;) {
-    if (lines[at].code || !lines[at].line.trim()) {
+    if (lines[at].code || blank(lines[at].line)) {
       out.push(lines[at].line);
       at += 1;
       continue;
     }
     let end = at;
-    while (end < lines.length && !lines[end].code && lines[end].line.trim()) end += 1;
+    while (end < lines.length && !lines[end].code && !blank(lines[end].line)) end += 1;
     out.push(...escapeBlock(lines.slice(at, end).map((each) => each.line)));
     at = end;
   }
@@ -219,7 +221,7 @@ export function fenced(markdown) {
   const out = [];
   let fence = null;
   let block = null;
-  for (const line of typeof markdown === "string" ? markdown.split("\n") : []) {
+  for (const line of typeof markdown === "string" ? split(markdown) : []) {
     const at = fenceAt(fence, line);
     if (block) {
       block.text += `\n${line}`;

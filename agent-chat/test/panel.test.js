@@ -86,6 +86,25 @@ test("inert keeps code and autolinks as written in ordinary text, quoted text an
   assert.equal(inert("a | b\n```\nc\n```\n`![x](y)`"), "a | b\n```\nc\n```\n`![x](y)`");
 });
 
+test("inert and fenced count only spaces and tabs as blank and end a line at \r, \r\n or \n, as CommonMark does", () => {
+  const live = /(^|[^\\])!\[/;
+  for (const space of ["\u00a0", "\u3000", "\ufeff", "\v", "\f"]) {
+    const text = `a \`\`\n${space}\n\`\` ![i](https://e/p.png) \`\``;
+    assert.doesNotMatch(inert(text), live, JSON.stringify(space));
+  }
+  assert.doesNotMatch(inert("`a\r\r![i](https://e/p.png)`"), live);
+  assert.doesNotMatch(inert("~~~\r~~~\n![i](https://e/p.png)"), live);
+  const parts = fenced("```\nx\n```\r![i](https://e/p.png)\n");
+  const text = parts.find((part) => !("code" in part) && part.text.includes("![i]"));
+  assert.ok(text, JSON.stringify(parts));
+  assert.deepEqual(parts.filter((part) => "code" in part).map((part) => part.code), ["x"]);
+  assert.doesNotMatch(inert(text.text), live);
+  assert.equal(inert("`![x](y)`\r\n \t\r\n`![x](y)`"), "`![x](y)`\n \t\n`![x](y)`", "a CRLF blank line still ends a paragraph");
+  assert.equal(inert("a | b\r\n\r\n`![x](y)`"), "a | b\n\n`![x](y)`");
+  assert.equal(inert("```\r\n![x](y)\r\n```\r\n![z](w)"), "```\n![x](y)\n```\n!\\[z](w)", "a CRLF fence still closes");
+  assert.deepEqual(fenced("```sh\r\nls\r\n```\r\nafter").map((part) => part.code ?? part.text), ["ls", "after"]);
+});
+
 test("inert opens no backtick fence whose info string holds a backtick", () => {
   assert.equal(inert("```x`\n![x](https://e/a.png)"), "```x`\n!\\[x](https://e/a.png)");
   assert.equal(inert("~~~x`\n![x](y)\n~~~"), "~~~x`\n![x](y)\n~~~", "a tilde fence may hold a backtick");
