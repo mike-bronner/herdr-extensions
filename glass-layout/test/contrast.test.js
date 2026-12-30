@@ -119,8 +119,8 @@ for (const [name, theme] of themes) {
     }
   });
 
-  test(`${name}: a pull request's number passes 4.5:1 on its ready and its draft pill`, () => {
-    for (const [pill, fill] of [["ready", theme.ansi[2]], ["draft", c.dim]]) {
+  test(`${name}: a pull request's number passes 4.5:1 on its ready and its draft pill, and a section heading's count on its pill`, () => {
+    for (const [pill, fill] of [["ready", theme.ansi[2]], ["draft", c.dim], ["section count", c.dim]]) {
       const r = ratio(parse(c.surface).rgb, parse(fill).rgb);
       assert.ok(r >= 4.5, `surface on the ${pill} pill ${fill} is ${r.toFixed(2)}:1`);
     }
