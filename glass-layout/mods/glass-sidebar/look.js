@@ -107,7 +107,8 @@ const TONES = {
 };
 const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1;
 const PHOTO = RING_BOX - 2 * (STATUS_RING + PHOTO_GAP);
-export const ringTone = (t, r) => TONES[dark(grounded(t).background) ? "dark" : "light"][r.addressed ? "addressed" : r.state];
+const tones = t => TONES[dark(grounded(t).background) ? "dark" : "light"];
+export const ringTone = (t, r) => tones(t)[r.addressed ? "addressed" : r.state];
 
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
 export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}${r.addressed ? ", comments addressed" : ""}`;
@@ -176,11 +177,11 @@ export const threadWords = pr => pr.threads == null ? null : pr.threads ? many(p
 export const stacked = pr => Boolean(pr.base && pr.trunk) && pr.base !== pr.trunk;
 export const stackWords = pr => stacked(pr) ? `stacked on ${pr.base}` : null;
 export const CONFLICTS = "has conflicts";
-const PULL_MARK = { passing: ["circle-check-solid", "ansi2"], failing: ["octagon-x-solid", "ansi1"], warning: ["triangle-alert-solid", "working"], running: ["clock-solid", "working"], stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
+const PULL_MARK = { passing: ["circle-check-solid", "ansi2"], failing: ["octagon-x-solid", "ansi1"], warning: ["triangle-alert-solid", "working"], running: ["clock-solid", t => tones(t).waiting], stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
 
 export function pullMark(t, kind, words, id) {
-  const [icon, color] = PULL_MARK[kind];
-  return div().id(id).flex_none().accessibility_label(words).child(svg(`mods/glass-sidebar/${icon}.svg`).size(13).flex_none().text_color(t[color]));
+  const [icon, tone] = PULL_MARK[kind];
+  return div().id(id).flex_none().accessibility_label(words).child(svg(`mods/glass-sidebar/${icon}.svg`).size(13).flex_none().text_color(typeof tone === "function" ? tone(t) : t[tone]));
 }
 export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(pr.behind, "commit")} behind ${pr.base ?? "base"}` : `up to date with ${pr.base ?? "base"}`;
 export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;
