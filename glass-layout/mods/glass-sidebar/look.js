@@ -113,7 +113,7 @@ const BOARD_TONES = {
 };
 const ISSUE_STATE = { open: ["open", "GREEN"], completed: ["closed as completed", "PURPLE"], not_planned: ["closed as not planned", "GRAY"], duplicate: ["closed as duplicate", "GRAY"] };
 const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1, STEP = RING_BOX - OVERLAP, TIGHTEST = 3;
-const MARK = 13, DIGIT = 6.5, SIGN = 6.7, SPACE = 2.8, PILL_PAD = 5, ISSUE_PAD = 4, ISSUE_ICON = 9, ISSUE_GAP = 3;
+const MARK = 13, DIGIT = 6.5, SIGN = 6.7, SPACE = 2.8, PILL_PAD = 5, COUNT = 16, COUNT_PAD = 6, ISSUE_PAD = 4, ISSUE_ICON = 9, ISSUE_GAP = 3;
 const PHOTO = RING_BOX - 2 * (STATUS_RING + PHOTO_GAP);
 const tones = t => TONES[dark(grounded(t).background) ? "dark" : "light"];
 export const ringTone = (t, r) => tones(t)[r.addressed ? "addressed" : r.state];
@@ -139,6 +139,9 @@ export function prPill(t, pr, id, more = 0) {
   return div().id(id).flex_none().px(PILL_PAD).rounded(8).bg(color).text_size(10).font_semibold().text_color(t.background)
     .accessibility_label(prLabel(pr)).child(pillText(pr, more));
 }
+
+export const countPill = (t, n) => (String(n).length > 1 ? h_flex().px(COUNT_PAD) : h_flex().w(COUNT)).h(COUNT).flex_none().rounded_full().bg(t.dim).items_center().justify_center()
+  .text_size(10).font_semibold().text_color(grounded(t).background).child(String(n));
 
 const issueTone = (t, issue) => {
   const color = issue.status?.color ?? ISSUE_STATE[issue.state]?.[1];
