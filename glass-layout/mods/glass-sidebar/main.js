@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCo
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, shownChecks, withFacts } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
@@ -148,7 +148,7 @@ export default class GlassSidebar extends View {
     this.git = new Checkouts();
     this.trees = new Worktrees();
     this.many = false;
-    this.pulls = new Pulls();
+    this.pulls = new Pulls(shared(PULLS));
     this.search = new Search(shared(SEARCH));
     this.details = new Details();
     this.avatars = new Avatars(shared(AVATARS));
@@ -1035,11 +1035,11 @@ export default class GlassSidebar extends View {
   saved() {
     const all = shared(STAMPS), at = key => stampOf(key, all);
     const looks = this.kept.looks.of(`${at(AVATARS)}:${at(DETAILS)}`, () => [shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(at(PULLS), () => shared(PULLS)), search = this.kept.search.of(at(SEARCH), () => shared(SEARCH));
-    if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls) this.ownPulls = { looks, pulls, by: new Map() };
+    if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls || this.ownPulls.search !== search) this.ownPulls = { looks, pulls, search, by: new Map() };
     if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false)), review: search.review.map(pr => this.dress(pr, looks, false)) } };
     const by = this.ownPulls.by, prOf = (repo, branch) => {
       const key = headKey(repo, branch);
-      if (!by.has(key)) by.set(key, this.dress(pullOf(pulls.raw, repo, branch), looks, true));
+      if (!by.has(key)) by.set(key, this.dress(withConflicts(pullOf(pulls.raw, repo, branch), [...search.mine, ...search.review]), looks, true));
       return by.get(key);
     };
     return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(at(CLONES), () => shared(CLONES)), stamps: [AVATARS, DETAILS, PULLS, SEARCH, CLONES, OPENING].map(at) };

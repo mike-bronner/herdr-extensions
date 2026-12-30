@@ -71,7 +71,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, Details, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, withFacts } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, Details, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -12812,4 +12812,139 @@ test("after a restart a saved pull request shows its stacked, conflict and comme
   assert.deepEqual(["stacked", "conflicts", "threads"].map((kind) => markIn(away(6), kind)), [null, [CONFLICTS_SVG], [THREADS_SVG]]);
   assert.ok(globalThis.labels.get(away(5)).includes("stacked on feature/base"));
   assert.ok(!globalThis.labels.get(away(6)).includes("stacked"));
+});
+
+const PR_412 = open(412).url;
+const searched412 = (extra = {}) => node(412, { author: { login: "mike" }, reviewRequests: [{ __typename: "User", login: "ada" }], url: PR_412, ...extra });
+async function mergeableRead({ branch = "UNKNOWN", search = null, oid = "c0ffee" } = {}) {
+  livePanes = livePanes.filter((p) => p.pane !== "p7");
+  prs.feature = [waitingPull({ mergeable: branch })];
+  if (search) found.mine = [searched412({ mergeable: search, headRefOid: oid })];
+  threads.PR_412 = detail([], 0);
+  const mounted = await mount();
+  await mounted.tick();
+  await mounted.tick();
+  draw(mounted.view);
+  return mounted;
+}
+const readAgain = async (tick, at) => {
+  Date.now = () => at;
+  await tick();
+  await tick();
+};
+
+test("the search and the branch read ask for the head commit, and a conflicts answer keeps the time it was read only beside a known answer, also in saved state", () => {
+  for (const query of [QUERY, ...Object.values(PAGES)]) assert.match(query, /\bheadRefOid\b/);
+  const key = headKey(SHOP, "feature");
+  assert.equal(pullOf({ [key]: saved(1, { conflicts: true, checked: NOW }) }, SHOP, "feature").checked, NOW);
+  for (const [conflicts, checked] of [[null, NOW], [true, "now"], [true, undefined]]) assert.equal(Object.hasOwn(pullOf({ [key]: saved(1, { conflicts, checked }) }, SHOP, "feature"), "checked"), false, JSON.stringify([conflicts, checked]));
+  assert.equal(searchOf({ me: "mike", mine: [saved(2, { conflicts: false, checked: NOW })], review: [] }).mine[0].checked, NOW);
+});
+
+test("a newly read known conflicts answer replaces the earlier one in both directions, and an unknown keeps the earlier one only for the same pull request and head commit", () => {
+  const read = { url: PR_412, oid: "c0ffee", conflicts: null }, before = (conflicts, extra = {}) => ({ ...read, conflicts, checked: NOW - 5, ...extra });
+  for (const [now, earlier] of [[true, false], [false, true]]) assert.deepEqual(keptConflicts({ ...read, conflicts: now }, before(earlier), NOW), { ...read, conflicts: now, checked: NOW });
+  for (const earlier of [true, false]) assert.deepEqual(keptConflicts(read, before(earlier), NOW), before(earlier));
+  for (const other of [before(true, { oid: "beef" }), before(true, { url: urlOf(412) }), before(null), before(true, { checked: undefined }), null]) assert.deepEqual(keptConflicts(read, other, NOW), read, JSON.stringify(other));
+  assert.deepEqual(keptConflicts({ ...read, oid: null }, before(true, { oid: null }), NOW), { ...read, oid: null });
+  assert.equal(keptConflicts(null, before(true), NOW), null);
+});
+
+test("a checked-out pull request takes the newest known conflicts answer for its head from the branch read and the search, in both directions, and ignores one for another head or pull request", () => {
+  const branch = { url: PR_412, oid: "c0ffee", conflicts: false, checked: NOW }, search = { ...branch, conflicts: true, checked: NOW + 1 };
+  assert.equal(withConflicts(branch, [search]).conflicts, true);
+  assert.equal(withConflicts({ ...branch, conflicts: true }, [{ ...search, conflicts: false }]).conflicts, false);
+  for (const later of [false, true]) assert.equal(withConflicts({ ...branch, conflicts: later, checked: NOW + 2 }, [{ ...search, conflicts: !later }]).conflicts, later);
+  assert.equal(withConflicts(branch, [{ ...search, checked: NOW }]).conflicts, true);
+  const unknown = { url: PR_412, oid: "c0ffee", conflicts: null };
+  assert.deepEqual(withConflicts(unknown, [search]), { ...unknown, conflicts: true, checked: NOW + 1 });
+  for (const other of [{ ...search, oid: "beef" }, { ...search, url: urlOf(412) }, { ...search, conflicts: null }, { ...search, checked: undefined }]) assert.equal(withConflicts(unknown, [other]), unknown, JSON.stringify(other));
+  assert.equal(withConflicts({ ...unknown, oid: null }, [{ ...search, oid: null }]).conflicts, null);
+  assert.equal(withConflicts(null, [search]), null);
+});
+
+test("a checked-out pull request whose branch read says unknown, while the search knows the same head has no conflicts, sits under Waiting on others", async () => {
+  await mergeableRead({ search: "MERGEABLE" });
+  assert.equal(sectionOf(CARD), "section-waiting");
+  assert.equal(markIn(CARD, "conflicts"), null);
+});
+
+test("the same card with a search that knows the head has conflicts shows the conflict mark and sits in Idle", async () => {
+  await mergeableRead({ search: "CONFLICTING" });
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.deepEqual(markIn(CARD, "conflicts"), [CONFLICTS_SVG]);
+});
+
+for (const [why, read] of [["no route knows", {}], ["the search answers for another head commit", { search: "MERGEABLE", oid: "beef" }]]) test(`a checked-out pull request with a mergeable state that is unknown stays in Idle with no conflict mark when ${why}`, async () => {
+  await mergeableRead(read);
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.equal(markIn(CARD, "conflicts"), null);
+});
+
+for (const [answer, section, mark] of [["MERGEABLE", "section-waiting", null], ["CONFLICTING", "section-idle", [CONFLICTS_SVG]]]) {
+  test(`when every route answers unknown, the branch read's last known ${answer} answer for the same head decides, also after a restart from saved state`, async () => {
+    const { view, tick } = await mergeableRead({ branch: answer });
+    assert.equal(sectionOf(CARD), section);
+    const branchReads = asks.length;
+    prs.feature = [waitingPull({ mergeable: "UNKNOWN" })];
+    await readAgain(tick, NOW + EVERY);
+    assert.ok(asks.length > branchReads);
+    draw(view);
+    assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], [section, mark]);
+    assert.equal(store.get(PULLS)[FEATURE_PR].conflicts, answer === "CONFLICTING");
+    const again = await mount();
+    await again.tick();
+    await again.tick();
+    assert.ok(asks.length > branchReads + 1);
+    draw(again.view);
+    assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], [section, mark]);
+  });
+
+  test(`when every route answers unknown, the search's last known ${answer} answer for the same head decides, also after a restart from saved state`, async () => {
+    const { view, tick } = await mergeableRead({ search: answer });
+    assert.equal(sectionOf(CARD), section);
+    const searched = searches.length;
+    found.mine = [searched412({ mergeable: "UNKNOWN" })];
+    await readAgain(tick, NOW + EVERY);
+    assert.ok(searches.length > searched);
+    draw(view);
+    assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], [section, mark]);
+    const again = await mount();
+    await again.tick();
+    await again.tick();
+    assert.ok(searches.length > searched + 1);
+    draw(again.view);
+    assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], [section, mark]);
+  });
+}
+
+for (const [why, search] of [["the search moves to the new head too", (extra) => searched412({ mergeable: "UNKNOWN", headRefOid: "beef", ...extra })], ["the search still holds the old head", () => searched412({ mergeable: "MERGEABLE" })]]) test(`after a new push to the branch an unknown mergeable state keeps the card in Idle though the old head had no conflicts, when ${why}, also after a restart`, async () => {
+  const { view, tick } = await mergeableRead({ branch: "MERGEABLE", search: "MERGEABLE" });
+  assert.equal(sectionOf(CARD), "section-waiting");
+  prs.feature = [waitingPull({ mergeable: "UNKNOWN", headRefOid: "beef" })];
+  found.mine = [search()];
+  await readAgain(tick, NOW + EVERY);
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  const again = await mount();
+  await again.tick();
+  await again.tick();
+  draw(again.view);
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+for (const [first, then, section, mark] of [["CONFLICTING", "MERGEABLE", "section-waiting", null], ["MERGEABLE", "CONFLICTING", "section-idle", [CONFLICTS_SVG]]]) test(`a branch read that answers ${then} after an earlier ${first} decides the card`, async () => {
+  const { view, tick } = await mergeableRead({ branch: first });
+  prs.feature = [waitingPull({ mergeable: then })];
+  await readAgain(tick, NOW + EVERY);
+  draw(view);
+  assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], [section, mark]);
+});
+
+test("a further page of the search stamps a known conflicts answer with the time it was read, so it can decide a checked-out card", async () => {
+  found.mine = [mine(7, { mergeable: "MERGEABLE" }), mine(8, { mergeable: "UNKNOWN" })];
+  const search = new Search({ me: "mike", mine: [], review: [] });
+  search.after.mine = "0";
+  assert.equal(await search.more("mine"), true);
+  assert.deepEqual(search.shown().mine.map((pr) => [pr.conflicts, pr.checked]), [[false, NOW], [null, undefined]]);
 });

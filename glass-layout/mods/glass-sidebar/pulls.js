@@ -21,7 +21,7 @@ const RULES = "branchProtectionRule { requiresApprovingReviews requiredApproving
 const GATE = `baseRef { ${RULES}} repository { defaultBranchRef { ${RULES}} trunk: defaultBranchRef { name } } `
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
 const GATED = ["baseRef", "repository", "pushers"];
-const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable "
+const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt headRefOid additions deletions mergeable "
   + `${REVIEWS}${GATE}closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } ${REQUESTS}${COMMITS}`;
 const FACTS = ` updatedAt headRefOid author { login } ${REVIEWS}${GATE}${REQUESTS}${COMMITS}`;
 const TIMELINE = " timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Team { name } } } ... on ReadyForReviewEvent { createdAt } } }";
@@ -265,6 +265,16 @@ const merged = (list, more) => {
   return [...list, ...more.filter(pr => !seen.has(pr.url) && seen.add(pr.url))];
 };
 
+const answered = pr => typeof pr?.conflicts === "boolean" && Number.isFinite(pr.checked);
+const sameHead = (a, b) => Boolean(a && b) && Boolean(named(a.oid)) && a.oid === b.oid && a.url === b.url;
+export const keptConflicts = (pr, before, now) => !pr ? pr
+  : typeof pr.conflicts === "boolean" ? { ...pr, checked: now }
+  : answered(before) && sameHead(pr, before) ? { ...pr, conflicts: before.conflicts, checked: before.checked } : pr;
+export const withConflicts = (pr, others) => {
+  const best = [pr, ...others].filter(o => answered(o) && sameHead(pr, o)).reduce((a, b) => !a || b.checked > a.checked || (b.checked === a.checked && b.conflicts) ? b : a, null);
+  return best ? { ...pr, conflicts: best.conflicts, checked: best.checked } : pr;
+};
+
 function cleanPull(pr) {
   if (!pr || !Number.isInteger(pr.number) || pr.number <= 0 || typeof pr.draft !== "boolean" || !named(pr.title)) return null;
   const reviewers = Array.isArray(pr.reviewers) ? pr.reviewers.filter(r => named(r?.name) && STATES.includes(r.state)) : [];
@@ -273,7 +283,7 @@ function cleanPull(pr) {
     reviewers: reviewers.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })),
     review: pr.review === "changes" || (pr.review === "approved" && pr.quorum === true) ? pr.review : null,
     decision: decisionOf(pr.decision), quorum: typeof pr.quorum === "boolean" ? pr.quorum : null, checks: CHECKS.includes(pr.checks) ? pr.checks : null, ...failuresIn(pr), wholeReviews: pr.wholeReviews === true, namedRequests: pr.namedRequests === true,
-    additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null,
+    additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null, ...(answered(pr) && { checked: pr.checked }),
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
@@ -367,7 +377,8 @@ export const withFacts = (pr, facts) => {
 };
 
 export class Pulls {
-  constructor() {
+  constructor(saved = null) {
+    this.saved = saved;
     this.known = new Map();
     this.pending = new Set();
   }
@@ -383,7 +394,7 @@ export class Pulls {
     let found = null;
     try {
       const r = await exec("gh", ["pr", "list", "--state", "open", `--head=${branch}`, "--json", FIELDS], { cwd, on: machine, timeout: 20000 });
-      if (r.code === 0) found = { pr: readPull(r.stdout, branch) };
+      if (r.code === 0) found = { pr: keptConflicts(readPull(r.stdout, branch), this.known.get(key)?.pr ?? cleanPull(this.saved?.[key]), Date.now()) };
     } catch {}
     this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found ? EVERY : RETRY });
     this.pending.delete(key);
@@ -434,7 +445,7 @@ export class Search {
   async more(kind) {
     let done = false;
     try {
-      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], page.list);
+      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], this.carried(page.list, Date.now()));
       this.found = { ...this.found, [kind]: list, total: { ...this.found.total, [kind]: Math.max(page.total, list.length) }, done: { ...this.found.done, [kind]: page.after === null } };
       this.after[kind] = page.after;
       this.size[kind] = Math.max(this.size[kind], list.length);
@@ -466,11 +477,16 @@ export class Search {
       this.after = after;
       found = read;
     } catch {}
-    if (found) this.found = found;
+    if (found) this.found = { ...found, ...Object.fromEntries(KINDS.map(kind => [kind, this.carried(found[kind], Date.now())])) };
     this.wait = found ? EVERY : RETRY;
     this.at = Date.now();
     this.pending = false;
     return Boolean(found);
+  }
+
+  carried(list, now) {
+    const before = new Map(KINDS.flatMap(kind => Array.isArray(this.found?.[kind]) ? this.found[kind] : []).map(pr => [pr.url, pr]));
+    return list.map(pr => keptConflicts(pr, before.get(pr.url), now));
   }
 
   shown() {
