@@ -1,10 +1,10 @@
-The following icons are drawn after GitHub's Octicons (https://github.com/primer/octicons):
-
-git-pull-request.svg (git-pull-request), git-pull-request-draft.svg (git-pull-request-draft)
+git-pull-request.svg and git-pull-request-draft.svg are the git-pull-request-16 and
+git-pull-request-draft-16 icons from GitHub's Octicons, https://github.com/primer/octicons,
+at commit 29e4a4b83fd280f6bb05ac903e5ea36aa80001b7, with fill="currentColor" added.
 
 MIT License
 
-Copyright (c) 2023 GitHub Inc.
+Copyright (c) 2026 GitHub Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
