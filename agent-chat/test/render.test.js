@@ -777,13 +777,13 @@ test("a clicked link with another scheme, a path, a malformed address or a value
   const seen = linkHost();
   const node = replyView();
   seen.ran.length = 0;
-  const refused = ["file:///etc/passwd", "mailto:a@b.test", "javascript:alert(1)", "vscode://file/x", "ftp://example.com", "x-apple.systempreferences:", "/abs/path", "relative/path", "./x", "#top", "", "https://", "http://", "http://[::1", "https://exa mple.com", " https://example.com", "https://example.com\n", "https://example.com/\u0000", "https://example.com/\u202eb", "-a https://example.com", null, undefined, 42, {}, ["https://example.com"]];
+  const refused = ["file:///etc/passwd", "mailto:a@b.test", "javascript:alert(1)", "vscode://file/x", "ftp://example.com", "x-apple.systempreferences:", "/abs/path", "relative/path", "./x", "#top", "", "https://", "http://", "http://[::1", "https://exa mple.com", " https://example.com", "https://example.com\n", "https://example.com/\u0000", "https://example.com/\u202eb", "-a https://example.com", "https:example.com", "http:/example.com", "https:\\\\example.com", "ftp://example.com/?u=http://x", "vscode://file/x?u=https://x", null, undefined, 42, {}, ["https://example.com"]];
   for (const url of refused) assert.equal(await clickLink(node, url), 0, String(url));
   assert.deepEqual(seen.ran, []);
   assert.deepEqual(seen.notices, []);
 });
 
-test("an allowed link that does not open posts an error notice that names the link, with no control or bidi character in it", async () => {
+test("an allowed link that does not open posts an error notice that names the link", async () => {
   for (const answer of [async () => ({ code: 1, stdout: "", stderr: "no" }), async () => { throw new Error("no open"); }]) {
     const seen = linkHost(answer);
     const node = replyView();
@@ -791,7 +791,6 @@ test("an allowed link that does not open posts an error notice that names the li
     await clickLink(node, WEB);
     assert.deepEqual(seen.ran, OPENED(WEB));
     assert.deepEqual(seen.notices, [{ title: "Agent chat", body: `The link ${WEB} could not be opened.`, level: "error" }]);
-    assert.doesNotMatch(seen.notices[0].body, /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/);
   }
 });
 

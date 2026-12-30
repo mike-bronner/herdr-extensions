@@ -50,6 +50,13 @@ function ticksAt(text, at) {
   return end - at;
 }
 
+const AUTOLINK = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*>/y;
+
+const autolinkAt = (text, at) => {
+  AUTOLINK.lastIndex = at;
+  return AUTOLINK.exec(text)?.[0].length ?? 0;
+};
+
 function escapeImages(text) {
   let out = "";
   let at = 0;
@@ -69,6 +76,10 @@ function escapeImages(text) {
       const end = close === -1 ? at + run : close + run;
       out += text.slice(at, end);
       at = end;
+    } else if (text[at] === "<" && autolinkAt(text, at)) {
+      const link = autolinkAt(text, at);
+      out += text.slice(at, at + link);
+      at += link;
     } else if (text.startsWith("![", at)) {
       out += "!\\[";
       at += 2;

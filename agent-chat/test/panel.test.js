@@ -48,6 +48,15 @@ test("inert treats a backslash-escaped backtick as a literal, so it opens no cod
   assert.equal(inert("\\![x](https://e/a.png)"), "\\![x](https://e/a.png)", "an escaped ! starts no image");
 });
 
+test("inert leaves an autolink as it is, and still turns an image after one or after an escaped < into text", () => {
+  assert.equal(inert("<https://a.test/?q=![1]>"), "<https://a.test/?q=![1]>");
+  assert.equal(inert("<https://a.test/> ![x](https://e/a.png)"), "<https://a.test/> !\\[x](https://e/a.png)");
+  assert.equal(inert("<https://a.test/>![x](https://e/a.png)"), "<https://a.test/>!\\[x](https://e/a.png)");
+  assert.equal(inert("\\<https://a.test/![x](https://e/a.png)>"), "\\<https://a.test/!\\[x](https://e/a.png)>");
+  assert.equal(inert("<https://a.test/ ![x](https://e/a.png)>"), "<https://a.test/ !\\[x](https://e/a.png)>", "a space ends no autolink");
+  assert.equal(inert("<a ![x](https://e/a.png)>"), "<a !\\[x](https://e/a.png)>", "no scheme starts no autolink");
+});
+
 test("inert opens no backtick fence whose info string holds a backtick", () => {
   assert.equal(inert("```x`\n![x](https://e/a.png)"), "```x`\n!\\[x](https://e/a.png)");
   assert.equal(inert("~~~x`\n![x](y)\n~~~"), "~~~x`\n![x](y)\n~~~", "a tilde fence may hold a backtick");
