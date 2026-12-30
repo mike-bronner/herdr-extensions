@@ -53,6 +53,7 @@ const stubs = {
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const InputState = { new: (options) => { const handlers = {}; const state = { options, text: "", focused: false, on: (event, fn) => { handlers[event] = fn; return true; }, value: () => state.text, focus: () => { state.focused = true; }, type: (text, cx) => { state.text = text; handlers.change?.({}, cx); } }; globalThis.inputs.push(state); return state; } };
     export const Input = { new: (state) => make("input", state) };
+    export const HoverCard = { new: (id) => make("hover_card", id) };
     export const Avatar = { new: () => make("avatar") }; export const AvatarImage = { new: (path) => make("avatar_image", path) }; export const AvatarFallback = { new: () => make("avatar_fallback") };`,
   "fs/promises": ["exists", "mkdir", "readFile", "unlink", "writeFile"].map((name) => `export const ${name} = (...a) => globalThis.host.fs.${name}(...a);`).join("\n"),
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "home", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "readTextFile", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "terminals", "theme", "updates", "window"]
@@ -319,7 +320,7 @@ const press = (view, key) => {
 const before = (a, b) => globalThis.ids.indexOf(a) < globalThis.ids.indexOf(b) && globalThis.ids.includes(a);
 const logOf = (c) => (typeof c === "function" ? c.__log : c);
 const holds = (log, id) => Array.isArray(log) && log.some(([k, ...a]) => (k === "id" && a[0] === id)
-  || (k === "child" && holds(logOf(a[0]), id)) || (k === "children" && a[0].some((c) => holds(logOf(c), id))));
+  || ((k === "child" || k === "trigger") && holds(logOf(a[0]), id)) || (k === "children" && a[0].some((c) => holds(logOf(c), id))));
 const drawnAt = (container, id) => globalThis.logs.get(container).find(([k]) => k === "children")[1].findIndex((el) => holds(el.__log, id));
 const inRow = (id) => holds(globalThis.logs.get("glass-sidebar-filters"), id);
 const STICKY = "glass-sidebar-sticky";
@@ -704,7 +705,7 @@ test("the Other panes heading shows only while a pane or an empty space sits out
   assert.ok(before(CARD, "others") && before("others", "line-s4"));
 });
 
-const kids = (log) => log.flatMap(([k, ...a]) => (k === "child" ? [logOf(a[0])] : k === "children" ? a[0].map(logOf) : [])).filter(Array.isArray);
+const kids = (log) => log.flatMap(([k, ...a]) => (k === "child" || k === "trigger" ? [logOf(a[0])] : k === "children" ? a[0].map(logOf) : [])).filter(Array.isArray);
 const textsIn = (log) => [...log.flatMap(([k, ...a]) => (k === "child" && typeof a[0] === "string" ? [a[0]] : [])), ...kids(log).flatMap(textsIn)];
 const svgsIn = (log) => [...log.filter(([k]) => k === "svg").map(([, path]) => path), ...kids(log).flatMap(svgsIn)];
 const BRANCH = "mods/workspace-chrome/git-branch.svg";
@@ -6375,6 +6376,7 @@ const pressLink = (id) => {
   globalThis.clicks.get(id)(null, cx);
   return cx.stopped;
 };
+const cardLines = (id) => textsIn(globalThis.logs.get(`${id}-tip`));
 const TIP_VIEWS = [["the open list", () => tree(), () => mount()], ["the hover overlay", () => tree(RAIL), () => mount("peek", { overlay: "o1" })]];
 
 test("the checks mark's tooltip says plainly when checks pass or still run, and names the failing checks with the ones that block apart from the ones that do not", () => {
@@ -6578,14 +6580,15 @@ test("a click on the PR badge or the issue badge opens its address in the browse
   }
 });
 
-test("a card whose pull request closes an issue shows a badge with the issue's number and a tooltip that names its repo, and its spoken label still names the issue", async () => {
+test("a card whose pull request closes an issue shows a badge with the issue's number and a hover card that names its repo, with no title row while the title is not known, and its spoken label still names the issue", async () => {
   prs.feature = [open(412, { closingIssuesReferences: [issue(5, "acme/web")] })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
   const id = `${CARD}-issue`;
   assert.deepEqual(textsIn(globalThis.logs.get(id)), ["#5"]);
-  assert.equal(globalThis.tips.get(id), `Closes issue #5 in acme/web\n${OPEN_TIP}`);
+  assert.deepEqual(cardLines(id), ["Closes issue #5 in acme/web", OPEN_TIP]);
+  assert.ok(!globalThis.ids.includes(`${id}-title`) && !globalThis.tips.has(id));
   assert.equal(globalThis.labels.get(id), "Closes issue #5");
   assert.ok(globalThis.labels.get(CARD).includes("closes issue #5"));
   assert.ok(holds(rowsOf(CARD)[2], id) && !holds(rowsOf(CARD)[1], id) && holds(rowsOf(CARD)[1], `${CARD}-author`));
@@ -14314,7 +14317,7 @@ test("a card's issue badge names the status and its board in its tooltip and the
     await tick();
     await tick();
     draw(view);
-    const tip = globalThis.tips.get(`${CARD}-issue`), said = globalThis.labels.get(`${CARD}-issue`);
+    const tip = cardLines(`${CARD}-issue`).join("\n"), said = globalThis.labels.get(`${CARD}-issue`);
     if (label === null) {
       assert.ok(said.length < 80 && !/[\u202e\u0007\n]/.test(said) && said.startsWith("Closes issue #99, Review x"), said);
       assert.ok(tip.split("\n").every((one) => one.length <= 120 && !/[\u202e\u0007]/.test(one)) && tip.split("\n")[1].includes(" on Board y"), tip);
@@ -14323,6 +14326,45 @@ test("a card's issue badge names the status and its board in its tooltip and the
     assert.equal(said, label);
     assert.equal(tip, ["Closes issue #99 in acme/shop", line, OPEN_TIP].filter(Boolean).join("\n"));
     assert.ok(globalThis.labels.get(CARD).includes(label.replace("Closes", "closes")), globalThis.labels.get(CARD));
+  }
+});
+
+test("readDetails reads the linked issue's title, leaves out a title made only of format, control or space characters, and saved details keep the title, drop such a title and still load without one, as the installed version saved them", () => {
+  assert.deepEqual(linkedRead(linkedNode({ title: "Fix the login" })).linked, { number: 99, url: ISSUE_99, state: "open", status: null, title: "Fix the login" });
+  const saved = { number: 99, url: ISSUE_99, state: "open", status: null };
+  for (const title of ["\u200b", "\u202e\u0007", " \n ", 7, null]) {
+    assert.deepEqual(linkedRead(linkedNode({ title })).linked, saved, JSON.stringify(title));
+    assert.deepEqual(detailOf({ [SHOP_412]: { linked: { ...saved, title } } }, SHOP_412).linked, saved, JSON.stringify(title));
+  }
+  assert.deepEqual(detailOf(JSON.parse(JSON.stringify({ [SHOP_412]: { linked: { ...saved, title: "Fix the login" } } })), SHOP_412).linked, { ...saved, title: "Fix the login" });
+  assert.deepEqual(detailOf({ [SHOP_412]: { linked: saved } }, SHOP_412).linked, saved);
+  assert.equal((detailsQuery([{ id: "PR_1" }]).match(/ linked: closingIssuesReferences\(first: 1\) \{ nodes \{ number url state stateReason title \} \}/g) ?? []).length, 1);
+});
+
+test("a card's issue badge shows the cleaned issue title first in its hover card, then the number and repo, the status and the click hint, names the title in its spoken label, and keeps Herdr's tooltip off the badge, in the open list and the hover overlay", async () => {
+  const long = `Fix\u202e the\u0007 login\n${"x".repeat(200)}`;
+  for (const [title, shown] of [["Fix the login", "Fix the login"], [long, null]]) {
+    prs.feature = [open(412, { closingIssuesReferences: [issue(99)] })];
+    threads.PR_412 = { ...detail([false], 0), ...issueParts(linkedNode({ title, projectItems: boards(board("In Review", "PINK")) })) };
+    store = new Map();
+    const { tick } = await mount();
+    await tick();
+    await tick();
+    for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+      shownLayout = layoutOf();
+      draw((await mounted()).view);
+      const id = `${CARD}-issue`, [first, ...rest] = cardLines(id), said = globalThis.labels.get(id);
+      assert.deepEqual(rest, ["Closes issue #99 in acme/shop", "In Review on Code Commandos", OPEN_TIP], place);
+      assert.deepEqual(textsIn(globalThis.logs.get(`${id}-title`)), [first], place);
+      assert.ok(!globalThis.tips.has(id), place);
+      if (shown) {
+        assert.equal(first, shown, place);
+        assert.equal(said, `Closes issue #99, ${shown}, In Review`, place);
+        continue;
+      }
+      assert.ok([...first].length <= 120 && first.startsWith("Fix the login x") && first.endsWith("\u2026") && !/[\u202e\u0007\n]/.test(first), first);
+      assert.ok(said.startsWith(`Closes issue #99, ${first}, `) && said.endsWith(", In Review"), said);
+    }
   }
 });
 

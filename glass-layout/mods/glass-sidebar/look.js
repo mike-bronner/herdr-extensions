@@ -1,5 +1,5 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
-import { Avatar, AvatarFallback, AvatarImage, h_flex } from "gpui-base";
+import { Avatar, AvatarFallback, AvatarImage, HoverCard, h_flex, v_flex } from "gpui-base";
 import { HALO, PALETTE, markFill, markInk } from "./model.js";
 import { checkGroups } from "./pulls.js";
 import { plain, tail } from "./clones.js";
@@ -147,8 +147,9 @@ const issueTone = (t, issue) => {
 
 export function issueBadge(t, issue, id) {
   const fill = issueTone(t, issue);
-  return h_flex().id(id).flex_none().gap(ISSUE_GAP).px(ISSUE_PAD).rounded(8).border_1().border_color(fill ?? t.border).when(Boolean(fill), el => el.bg(fill)).items_center().text_size(10).font_semibold().text_color(fill ? markInk(fill) : t.dim)
-    .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(ISSUE_ICON).flex_none()).child(`#${issue.number}`);
+  return h_flex().id(id).relative().flex_none().gap(ISSUE_GAP).px(ISSUE_PAD + HAIRLINE).rounded(8).when(Boolean(fill), el => el.bg(fill)).items_center().text_size(10).font_semibold().text_color(fill ? markInk(fill) : t.dim)
+    .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(ISSUE_ICON).flex_none()).child(`#${issue.number}`)
+    .child(div().id(`${id}-line`).absolute().top(0).left(0).size_full().rounded(8).border(HAIRLINE).border_color(fill ?? t.border));
 }
 
 function face(t, name, avatar, id, label, size) {
@@ -217,7 +218,7 @@ export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(
 export const issueWords = pr => pr.issue ? [`closes issue #${pr.issue.number}`, issueStatus(pr.issue)].filter(Boolean).join(", ") : null;
 export const assignedWords = pr => pr.assignees?.length ? `assigned to ${pr.assignees.join(", ")}` : null;
 
-const SHOWN = 3, LINE = 120, NAME = 40;
+const SHOWN = 3, LINE = 120, NAME = 40, TIP_DELAY = 500;
 export const OPEN_TIP = "Click to open in the browser";
 export const upper = text => text && `${text[0].toUpperCase()}${text.slice(1)}`;
 const tip = lines => lines.filter(Boolean).map(line => plain(line, LINE)).join("\n");
@@ -256,8 +257,17 @@ const repoIn = url => url.split("/").slice(3, 5).join("/");
 const statusName = issue => issue.status ? plain(issue.status.name, NAME) : "";
 export const issueStatus = issue => statusName(issue) || (ISSUE_STATE[issue.state]?.[0] ?? null);
 const issueStatusLine = issue => statusName(issue) ? `${statusName(issue)} on ${plain(issue.status.board, NAME) || "a project board"}` : upper(issueStatus(issue));
-export const issueLabel = issue => [`Closes issue #${issue.number}`, issueStatus(issue)].filter(Boolean).join(", ");
+export const issueTitle = issue => issue.title ? plain(issue.title, LINE) : "";
+export const issueLabel = issue => [`Closes issue #${issue.number}`, issueTitle(issue), issueStatus(issue)].filter(Boolean).join(", ");
 export const issueTip = issue => tip([`Closes issue #${issue.number} in ${repoIn(issue.url)}`, issueStatusLine(issue), OPEN_TIP]);
+
+export function issueCard(t, issue, id, trigger, width) {
+  const title = issueTitle(issue);
+  return HoverCard.new(`${id}-card`).open_delay(TIP_DELAY).anchor("top_left").trigger(trigger)
+    .content(v_flex().id(`${id}-tip`).max_w(width).px(8).py(4).rounded(6).bg(t.surface).border_1().border_color(t.border).shadow_md().text_size(12).text_color(t.foreground)
+      .when(Boolean(title), el => el.child(div().id(`${id}-title`).font_bold().child(title)))
+      .children(issueTip(issue).split("\n").map(line => div().child(line))));
+}
 
 export function prTip(pr, extra = []) {
   return tip([upper(prLabel(pr)), pr.branch && pr.base ? `${pr.branch} into ${pr.base}` : pr.base ? `Into ${pr.base}` : null,

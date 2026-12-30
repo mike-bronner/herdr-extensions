@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueTip, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueCard, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts, withIssue } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -798,7 +798,7 @@ export default class GlassSidebar extends View {
       pr.conflicts === true && pullMark(t, "conflicts", CONFLICTS, `${id}-conflicts`, conflictsTip(pr, card.merge)),
       pr.threads > 0 && pullMark(t, "threads", threadWords(pr), `${id}-threads`, threadsTip(pr))].filter(Boolean);
     const lead = [this.link(prPill(t, pr, `${id}-pr`, card.extra.length).tooltip(prTip(pr, card.extra)), pr.url),
-      issue && this.link(issueBadge(t, issue, `${id}-issue`).tooltip(issueTip(issue)), issue.url), ...marks].filter(Boolean);
+      issue && issueCard(t, issue, `${id}-issue`, this.link(issueBadge(t, issue, `${id}-issue`), issue.url), width - ROW_INSET - pillWidth(pr, card.extra.length) - PULL_GAP), ...marks].filter(Boolean);
     const room = width - ROW_INSET - pillWidth(pr, card.extra.length) - (issue ? issueWidth(issue) : 0) - marks.length * MARK_WIDTH;
     const gap = facesFit(pr.reviewers.length, room - (lead.length + 1) * PULL_GAP) ? PULL_GAP : TIGHT_GAP;
     const faces = reviewerFaces(t, pr, id, room - (lead.length + 1) * gap);

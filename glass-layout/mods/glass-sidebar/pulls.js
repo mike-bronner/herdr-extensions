@@ -38,7 +38,7 @@ const PARENT = " parent: baseRef { associatedPullRequests(states: OPEN, first: 5
 export const BOARDS = 20;
 export const COLORS = ["GRAY", "BLUE", "GREEN", "YELLOW", "ORANGE", "RED", "PINK", "PURPLE"];
 const PROJECTS = ` projectItems(first: ${BOARDS}, includeArchived: false) { totalCount nodes { updatedAt project { title closed } status: fieldValueByName(name: "Status") { __typename ... on ProjectV2ItemFieldSingleSelectValue { name color } } } }`;
-const LINKED = projects => ` linked: closingIssuesReferences(first: 1) { nodes { number url state stateReason } }${projects ? ` boards: closingIssuesReferences(first: 1) { nodes { number url${PROJECTS} } }` : ""}`;
+const LINKED = projects => ` linked: closingIssuesReferences(first: 1) { nodes { number url state stateReason title } }${projects ? ` boards: closingIssuesReferences(first: 1) { nodes { number url${PROJECTS} } }` : ""}`;
 const ASK = (pr, i, seen, projects) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${addressable(pr) || detailOf(seen, pr.url).threads > 0 ? STARTERS : ""}${PARENT}${LINKED(projects)}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
 export const detailsQuery = (prs, seen = {}, projects = true) => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map((pr, i) => ASK(pr, i, seen, projects)).join(" ")} }`;
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
@@ -380,15 +380,15 @@ function linkedOf(list, boards, boardsBroken) {
   const i = issueAt(list), b = boardsBroken ? null : issueAt(boards);
   if (!i) return null;
   const state = issueStateOf(i), status = b && b.number === i.number && b.url === i.url ? statusOf(b.projectItems) : null;
-  return state || status ? { number: i.number, url: i.url, state, status } : null;
+  return state || status ? { number: i.number, url: i.url, state, status, ...(shown(i.title) && { title: i.title }) } : null;
 }
 const statusIn = s => s && typeof s === "object" && shown(s.name) && COLORS.includes(s.color) && named(s.board) ? { name: s.name, color: s.color, board: s.board } : null;
 function linkedIn(l) {
   if (!l || typeof l !== "object" || !Number.isInteger(l.number) || l.number <= 0 || !issueUrl(l.url, l.number)) return null;
   const state = ISSUE_STATES.includes(l.state) ? l.state : null, status = statusIn(l.status);
-  return state || status ? { number: l.number, url: l.url, state, status } : null;
+  return state || status ? { number: l.number, url: l.url, state, status, ...(shown(l.title) && { title: l.title }) } : null;
 }
-export const withIssue = (issue, linked) => issue && linked && linked.number === issue.number && linked.url === issue.url ? { ...issue, state: linked.state, status: linked.status } : issue;
+export const withIssue = (issue, linked) => issue && linked && linked.number === issue.number && linked.url === issue.url ? { ...issue, state: linked.state, status: linked.status, ...(linked.title && { title: linked.title }) } : issue;
 
 export const addressedBy = (addressed, r) => ADDRESSABLE.includes(r.state) && r.team !== true && Array.isArray(addressed) && addressed.includes(loginKey(r.name));
 
