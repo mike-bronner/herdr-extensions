@@ -1,5 +1,5 @@
 import { run, setShared, settings, shared, window } from "herdr";
-import { headKey, ignoredIn, repoOf, sortedChecks, unsettled } from "./pulls.js";
+import { headKey, ignoredIn, mergeChecks, repoOf, sortedChecks, unsettled } from "./pulls.js";
 import { pullBranch } from "./repos.js";
 
 export const INBOX = ["blocked", "working", "done"];
@@ -46,7 +46,7 @@ export function reasonOf(pr, rows, kind = "mine") {
   if (kind === "review") return "asked";
   if (pr.review === "changes") return "changes";
   if (pr.draft) return "draft";
-  if (pr.review === "approved" && ["passing", "running", "none"].includes(pr.checks) && !pr.conflicts) return "ready";
+  if (pr.review === "approved" && ["passing", "running", "none"].includes(mergeChecks(pr)) && !pr.conflicts) return "ready";
   return "review";
 }
 

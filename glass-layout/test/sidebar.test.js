@@ -71,7 +71,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, Details, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf, withFacts } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, Details, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -1080,6 +1080,7 @@ const node = (number, extra = {}) => {
 };
 const review = (login, state) => ({ author: { login }, state });
 const ruled = ({ classic = null, update = null, rules = [], total } = {}) => ({ branchProtectionRule: classic, refUpdateRule: update === null ? null : { requiredApprovingReviewCount: update }, rules: { totalCount: total ?? rules.length, nodes: rules } });
+const mustRule = (...names) => ({ type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: names.map((name) => ({ context: name })) } });
 const gate = ({ pushers = [], pushersTotal, trunk = {}, ...base } = {}) => ({ baseRef: ruled(base), repository: { defaultBranchRef: ruled(trunk) },
   pushers: { totalCount: pushersTotal ?? pushers.length, nodes: pushers } });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
@@ -11453,7 +11454,7 @@ test("reviews and review requests count as read whole only when GitHub holds no 
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], testChecks: [], otherChecks: "none", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
@@ -11604,7 +11605,7 @@ test("an approved pull request with a failing check that gh pr list can see show
   livePanes = livePanes.map((p) => (p.status ? { ...p, status: "idle" } : p));
   const plain = globalThis.host.exec, last = (conclusion) => [namedRun("Build", "SUCCESS", ranAt(30)), namedRun("Lint", conclusion, ranAt(5))];
   const shownWith = async (conclusion, details) => {
-    prs.feature = [open(412, { reviewDecision: "APPROVED", url: "https://git.acme.dev/acme/shop/pull/412", statusCheckRollup: last(conclusion), ...gate() })];
+    prs.feature = [open(412, { reviewDecision: "APPROVED", url: "https://git.acme.dev/acme/shop/pull/412", statusCheckRollup: last(conclusion), ...gate({ rules: [mustRule("Lint")] }) })];
     globalThis.host.exec = details;
     lookups = [];
     const { view, tick } = await mount();
@@ -11997,10 +11998,10 @@ test("a further page that gh exits 1 on, whose only errors touch the approval re
   assert.deepEqual(store.get(MORE), { mine: "failed" });
 });
 
-test("the search, a further page and the details query ask for the base branch's approval requirement and who can push in the queries they already make", () => {
+test("the search, a further page and the details query ask for the base branch's approval and check requirements and who can push in the queries they already make", () => {
   for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
-    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \}/);
-    assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} refUpdateRule \{ requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
+    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \}/);
+    assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
   }
   assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{/g).length, 2);
@@ -12251,7 +12252,7 @@ test("both routes that read checks give the same section, and an unknown, errore
 });
 
 test("a saved pull request and saved details keep the failing checks' names and what the other checks say, and a saved value of the wrong shape reads as unknown", () => {
-  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, namedRequests: true, quorum: false, trunk: "main", updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], testChecks: [], otherChecks: "passing", mustPass: ["build"], wholeReviews: true, namedRequests: true, quorum: false, trunk: "main", updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   const one = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["run-checks"], otherChecks: "running" })] }).mine[0];
   assert.deepEqual([one.failedChecks, one.otherChecks], [["run-checks"], "running"]);
@@ -12305,7 +12306,7 @@ test("in the sidebar, a listed check moves the card under Waiting on others in t
 
 test("an approved pull request whose only failing check is listed keeps its checks mark and is not ready to merge", async () => {
   listedFixture();
-  prs.feature = [open(412, { reviewDecision: "APPROVED", statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))], ...gate() })];
+  prs.feature = [open(412, { reviewDecision: "APPROVED", statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))], ...gate({ rules: [mustRule("run-checks")] }) })];
   const { view } = await waitingMounted();
   const mark = globalThis.logs.get(`${CARD}-checks`), label = globalThis.labels.get(CARD);
   shownLayout = withList(SHOP_LIST);
@@ -12368,6 +12369,158 @@ test("a failing check with no name, read through the search and through the deta
     assert.equal(placeIgnoring(pr, WEB_LIST), "idle", route);
   }
   assert.equal(placeIgnoring({ ...viaSearch(mine(7, { reviewRequests: ADA, statusCheckRollup: [RUN_CHECKS()] })), ...READY }, WEB_LIST), "waiting");
+});
+
+const CODECOV = (name, state = "FAILURE") => ({ ...context(state), context: name, startedAt: ranAt(5) });
+const AUTOMATED = (conclusion = "FAILURE") => namedRun("run-checks", conclusion, ranAt(5), { workflowName: "Automated Checks" });
+const PEST = (conclusion = "FAILURE") => namedRun("Testing / PEST Tests (Feature)", conclusion, ranAt(5), { workflowName: "Pull Request 2026-06-12" });
+const LIKE_22359 = [CODECOV("codecov/patch"), CODECOV("codecov/project"), AUTOMATED(), namedRun("Build", "SUCCESS", ranAt(5))];
+const gated = (rollup, rules = {}, extra = {}) => mine(7, { reviewRequests: ADA, statusCheckRollup: rollup, ...gate(rules), ...extra });
+const pulled = (read, rollup, rules = {}) => read === viaDetails ? withFacts(branchOf(rollup), viaDetails(gated(rollup, rules))) : viaSearch(gated(rollup, rules));
+const placedVia = (read, rollup, rules = {}, ignores = {}) => placeIgnoring({ ...pulled(read, rollup, rules), ...READY }, ignores);
+
+test("a failing check that is not a test and that neither the base branch nor the default branch requires reads as a warning, holds Mike's own card in no section, and lets an approval read as ready to merge, on both routes that read rules", () => {
+  for (const [route, read] of ROUTES) {
+    const pr = read(gated(LIKE_22359));
+    assert.deepEqual([pr.checks, pr.mustPass, pr.testChecks, shownChecks(pr), mergeChecks(pr)], ["failing", [], [], "warning", "passing"], route);
+    assert.equal(placedVia(read, LIKE_22359), "waiting", route);
+    assert.equal(reasonOf({ ...pr, review: "approved", conflicts: false }, []), "ready", route);
+    const running = read(gated([...LIKE_22359, namedRun("Deploy", null, ZERO, { status: "IN_PROGRESS" })]));
+    assert.deepEqual([shownChecks(running), mergeChecks(running)], ["warning", "running"], `${route} running beside`);
+    assert.equal(placedVia(read, [...LIKE_22359, namedRun("Deploy", null, ZERO, { status: "IN_PROGRESS" })]), "waiting", `${route} running beside`);
+  }
+  const passing = viaSearch(gated([CODECOV("codecov/patch", "SUCCESS"), AUTOMATED("SUCCESS")]));
+  assert.deepEqual([shownChecks(passing), mergeChecks(passing)], ["passing", "passing"]);
+});
+
+test("a failing check that the base branch or the default branch requires, through classic protection, the update rule or a ruleset, shows as a failure, keeps Mike's own card in Idle and keeps an approval from ready to merge", () => {
+  const classic = { requiresApprovingReviews: false, requiresStatusChecks: true, requiredStatusCheckContexts: ["codecov/patch"] };
+  const update = (contexts) => ({ base: { refUpdateRule: { requiredApprovingReviewCount: null, requiredStatusCheckContexts: contexts } } });
+  const cases = [
+    ["base classic", { classic }],
+    ["default classic", { trunk: { classic } }],
+    ["base ruleset", { rules: [mustRule("run-checks")] }],
+    ["default ruleset", { trunk: { rules: [mustRule("codecov/project")] } }],
+  ];
+  for (const [route, read] of ROUTES) {
+    for (const [name, rules] of cases) {
+      const pr = read(gated(LIKE_22359, rules));
+      assert.equal(shownChecks(pr), "failing", `${route} ${name}`);
+      assert.equal(placedVia(read, LIKE_22359, rules), "idle", `${route} ${name}`);
+      assert.notEqual(reasonOf({ ...pr, review: "approved", conflicts: false }, []), "ready", `${route} ${name}`);
+    }
+    const node = gated(LIKE_22359);
+    const viaUpdate = read({ ...node, baseRef: { ...node.baseRef, ...update(["run-checks"]).base } });
+    assert.deepEqual([viaUpdate.mustPass, shownChecks(viaUpdate)], [["run-checks"], "failing"], `${route} update rule`);
+    const noUpdate = read({ ...node, baseRef: { ...node.baseRef, ...update(null).base } });
+    assert.deepEqual([noUpdate.mustPass, shownChecks(noUpdate)], [[], "warning"], `${route} update rule with no contexts`);
+    const both = read(gated(LIKE_22359, { rules: [mustRule("Build")], trunk: { rules: [mustRule("codecov/patch")] } }));
+    assert.deepEqual(both.mustPass, ["Build", "codecov/patch"], `${route} both branches count`);
+    const off = read(gated(LIKE_22359, { classic: { ...classic, requiresStatusChecks: false } }));
+    assert.equal(shownChecks(off), "warning", `${route} classic that requires no status checks`);
+  }
+});
+
+test("a failing check whose own name or workflow's name holds a test word stays a failure even when no branch requires it, and a word that only contains one does not count", () => {
+  const shown = (check) => shownChecks(viaSearch(gated([check, CODECOV("codecov/patch")])));
+  assert.equal(shown(PEST()), "failing");
+  for (const name of ["test", "Unit Tests", "unit_tests", "phpUnit", "PHPUnit", "pytest", "e2e-suite", "Jest", "Feature specs", "Integration", "testsuite"]) {
+    assert.equal(shown(namedRun(name, "FAILURE", ranAt(5))), "failing", name);
+  }
+  assert.equal(shown(namedRun("lint", "FAILURE", ranAt(5), { workflowName: "Tests" })), "failing", "workflow named Tests");
+  assert.equal(shown(CODECOV("ci/tests")), "failing", "a status named for tests");
+  for (const name of ["latest", "attestation", "Deploy latest build", "contest", "run-checks"]) {
+    assert.equal(shown(namedRun(name, "FAILURE", ranAt(5))), "warning", name);
+  }
+  assert.deepEqual(viaSearch(gated([PEST(), AUTOMATED(), CODECOV("codecov/patch")])).testChecks, ["Testing / PEST Tests (Feature)"]);
+  assert.equal(placedVia(viaSearch, [PEST(), CODECOV("codecov/patch")]), "idle");
+  const branch = readPull(JSON.stringify([open(412, { statusCheckRollup: [PEST(), AUTOMATED()] })]), "feature");
+  assert.deepEqual(branch.testChecks, ["Testing / PEST Tests (Feature)"], "the branch read knows a test from gh's workflow name");
+});
+
+test("checks requirements that are unknown, errored or cut short keep a failing check a failure and the card in Idle", () => {
+  const node = gated(LIKE_22359);
+  const unknowns = [
+    ["classic contexts missing", { classic: { requiresStatusChecks: true } }],
+    ["classic of the wrong shape", { classic: "yes" }],
+    ["rules cut short", { total: 101 }],
+    ["a workflows rule with workflows", { rules: [{ type: "WORKFLOWS", parameters: { workflows: [{ path: ".github/workflows/ci.yml" }] } }] }],
+    ["a workflows rule with no parameters", { rules: [{ type: "WORKFLOWS", parameters: null }] }],
+    ["a code scanning rule", { rules: [{ type: "CODE_SCANNING", parameters: {} }] }],
+    ["a required checks rule of the wrong shape", { rules: [{ type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "" }] } }] }],
+    ["a default branch cut short", { trunk: { total: 101 } }],
+  ];
+  for (const [route, read] of ROUTES) {
+    for (const [name, rules] of unknowns) {
+      const pr = read(gated(LIKE_22359, rules));
+      assert.deepEqual([pr.mustPass, shownChecks(pr)], [null, "failing"], `${route} ${name}`);
+      assert.equal(placedVia(read, LIKE_22359, rules), "idle", `${route} ${name}`);
+    }
+    assert.equal(shownChecks(read({ ...node, baseRef: null })), "failing", `${route} no base branch`);
+    assert.equal(shownChecks(read({ ...node, repository: { defaultBranchRef: undefined } })), "failing", `${route} no default branch`);
+    assert.equal(shownChecks(read(gated(LIKE_22359, { rules: [{ type: "WORKFLOWS", parameters: { workflows: [] } }] }))), "warning", `${route} a workflows rule with none`);
+  }
+  const errored = readDetails(JSON.stringify({ data: { p0: node }, errors: [{ path: ["p0", "baseRef", "rules"] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.deepEqual([errored.mustPass, shownChecks({ ...withFacts(branchOf(LIKE_22359), errored) })], [null, "failing"]);
+  const searched = readSearch(JSON.stringify({ data: { viewer: { login: "mike" }, mine: { issueCount: 1, nodes: [node] }, review: { issueCount: 0, nodes: [] } }, errors: [{ path: ["mine", "nodes", 0, "repository", "defaultBranchRef"] }] })).mine[0];
+  assert.deepEqual([searched.mustPass, shownChecks(searched)], [null, "failing"]);
+  const cut = viaSearch({ ...node, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 101, nodes: node.commits.nodes[0].commit.statusCheckRollup.contexts.nodes } } } }] } });
+  assert.deepEqual([cut.mustPass, shownChecks(cut), mergeChecks(cut)], [[], "failing", "failing"], "checks cut short");
+});
+
+test("the branch read alone, a branch read joined with the details, and a restart from saved state warn only when the requirements and test names were read", () => {
+  const branch = branchOf(LIKE_22359);
+  assert.deepEqual([branch.mustPass, shownChecks(branch)], [null, "failing"]);
+  assert.equal(placeIgnoring({ ...branch, ...READY }, {}), "idle", "before the details answer");
+  const joined = withFacts(branch, viaDetails(gated(LIKE_22359)));
+  assert.deepEqual([joined.mustPass, joined.testChecks, shownChecks(joined), mergeChecks(joined)], [[], [], "warning", "passing"]);
+  assert.equal(placeIgnoring({ ...joined, ...READY }, {}), "waiting");
+  const withTest = withFacts(branchOf([...LIKE_22359, PEST()]), viaDetails(gated(LIKE_22359)));
+  assert.deepEqual([withTest.testChecks, shownChecks(withTest)], [["Testing / PEST Tests (Feature)"], "failing"], "a test failure the branch read saw stays");
+  assert.equal(shownChecks(withFacts({ ...branch, testChecks: null }, viaDetails(gated(LIKE_22359)))), "failing", "test names lost on the branch read");
+  const kept = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["codecov/patch"], testChecks: [], otherChecks: "passing", mustPass: ["Build"] })] }).mine[0];
+  assert.deepEqual([kept.mustPass, kept.testChecks, shownChecks(kept)], [["Build"], [], "warning"]);
+  const facts = { reviewers: [], checks: "failing", failedChecks: ["codecov/patch"], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW, oid: "c0ffee" };
+  assert.equal(shownChecks(withFacts({ ...open(7), checks: "failing", failedChecks: ["codecov/patch"], testChecks: [], oid: "c0ffee", updated: NOW }, detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts)), "warning");
+  const { mustPass, ...older } = facts;
+  for (const extra of [{}, { mustPass: "Build" }, { mustPass: [7] }, { mustPass: [""] }, { testChecks: "x" }, { testChecks: undefined, mustPass: [] }]) {
+    const old = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["codecov/patch"], otherChecks: "passing", testChecks: [], ...extra })] }).mine[0];
+    assert.equal(shownChecks(old), "failing", JSON.stringify(extra));
+    const oldFacts = detailOf({ [urlOf(7)]: { facts: { ...older, ...extra } } }, urlOf(7)).facts;
+    assert.equal(Array.isArray(oldFacts.mustPass) && Array.isArray(oldFacts.testChecks), false, JSON.stringify(extra));
+  }
+});
+
+test("a check listed in waiting_ignores_checks stays out of the section choice whatever its name, beside checks that only warn, while a listed required check keeps the failure mark and ready to merge", () => {
+  const list = { "acme/web": ["Testing / PEST Tests (Feature)"] };
+  for (const [route, read] of ROUTES) {
+    assert.equal(placedVia(read, [PEST(), ...LIKE_22359], {}, list), "waiting", route);
+    assert.equal(placedVia(read, [PEST(), ...LIKE_22359]), "idle", route);
+  }
+  const required = viaSearch(gated(LIKE_22359, { rules: [mustRule("run-checks")] }));
+  assert.equal(placeIgnoring({ ...required, ...READY }, WEB_LIST), "waiting");
+  assert.equal(shownChecks(required), "failing");
+  assert.notEqual(reasonOf({ ...required, review: "approved", conflicts: false }, []), "ready");
+});
+
+test("in the sidebar, a pull request shaped like 22359 shows the warning icon with its own spoken label and sits under Waiting on others in the list and the hover overlay, and a required failure there shows the failure icon in Idle", async () => {
+  waitingFixture();
+  prs.feature = [open(412, { reviewRequests: ADA, statusCheckRollup: LIKE_22359, ...gate() })];
+  const { view } = await waitingMounted();
+  const shown = () => [svgsIn(globalThis.logs.get(`${CARD}-checks`)), globalThis.labels.get(`${CARD}-checks`), sectionOf(CARD)];
+  assert.deepEqual(shown(), [["mods/glass-sidebar/triangle-alert-solid.svg"], "optional checks failing", WAITING]);
+  assert.ok(globalThis.labels.get(CARD).includes("optional checks failing"));
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  assert.deepEqual(shown(), [["mods/glass-sidebar/triangle-alert-solid.svg"], "optional checks failing", WAITING]);
+});
+
+test("in the sidebar, the same pull request with one of those checks required shows the failure icon and stays in Idle", async () => {
+  waitingFixture();
+  prs.feature = [open(412, { reviewRequests: ADA, statusCheckRollup: LIKE_22359, ...gate({ rules: [mustRule("codecov/patch")] }) })];
+  await waitingMounted();
+  assert.deepEqual([svgsIn(globalThis.logs.get(`${CARD}-checks`)), globalThis.labels.get(`${CARD}-checks`), sectionOf(CARD)], [["mods/glass-sidebar/octagon-x-solid.svg"], "checks failing", "section-idle"]);
 });
 
 const NEEDS_YOU = "glass-sidebar.needs-you";

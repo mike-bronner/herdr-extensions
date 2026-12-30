@@ -16,7 +16,8 @@ const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,auth
 const REVIEWS = "latestReviews(first: 20) { totalCount nodes { author { login } state } } latestOpinionatedReviews(first: 20) { totalCount nodes { author { login } state } } ";
 const REQUESTS = "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } ";
 const COMMITS = "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
-const RULES = "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount } refUpdateRule { requiredApprovingReviewCount } rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } } } } ";
+const RULES = "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts } refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts } "
+  + "rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } ... on WorkflowsParameters { workflows { path } } } } } ";
 const GATE = `baseRef { ${RULES}} repository { defaultBranchRef { ${RULES}} trunk: defaultBranchRef { name } } `
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
 const GATED = ["baseRef", "repository", "pushers"];
@@ -80,15 +81,23 @@ export function checksOf(rollup, whole = true) {
 }
 
 const nameOf = c => (status(c) ? named(c.context) : named(c?.name)) ?? "";
+const TESTY = /^(test|e2e)|^(py|unit|vi|mini|php|ui)tests?$|^(specs?|pest|phpunit|phpspec|rspec|jest|mocha|jasmine|karma|cypress|playwright|dusk|behat|codeception|junit|xunit|nunit|unit|integration|acceptance|regression|smoke)$/;
+const wordsOf = text => (named(text) ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+const testOf = c => [nameOf(c), status(c) ? null : runOf(c)?.workflow?.name ?? c?.workflowName].some(text => wordsOf(text).some(word => TESTY.test(word)));
 export function failuresOf(rollup, whole = true) {
-  if (!Array.isArray(rollup)) return { failedChecks: null, otherChecks: null };
-  const runs = latestOf(rollup), rest = runs.filter(c => !failed(c));
-  return { failedChecks: [...new Set(runs.filter(failed).map(nameOf))], otherChecks: !whole ? null : rest.length ? summed(rest, true) : "none" };
+  if (!Array.isArray(rollup)) return { failedChecks: null, testChecks: null, otherChecks: null };
+  const runs = latestOf(rollup), rest = runs.filter(c => !failed(c)), failures = runs.filter(failed);
+  return { failedChecks: [...new Set(failures.map(nameOf))], testChecks: [...new Set(failures.filter(testOf).map(nameOf))], otherChecks: !whole ? null : rest.length ? summed(rest, true) : "none" };
 }
 
 export const ignoredIn = (ignores, pr) => ignores?.get(repoOf(pr?.url)?.toLowerCase()) ?? null;
-export const sortedChecks = (pr, ignored) => pr.checks === "failing" && Array.isArray(pr.failedChecks) && pr.failedChecks.length > 0 && pr.failedChecks.every(name => ignored?.has(name))
-  ? pr.otherChecks ?? null : pr.checks;
+const OTHERS = ["passing", "running", "none"];
+const optional = (pr, name) => Boolean(named(name)) && Array.isArray(pr.mustPass) && Array.isArray(pr.testChecks) && !pr.mustPass.includes(name) && !pr.testChecks.includes(name);
+const failingOnly = (pr, left) => pr.checks === "failing" && Array.isArray(pr.failedChecks) && pr.failedChecks.length > 0 && pr.failedChecks.every(left);
+const warned = pr => OTHERS.includes(pr.otherChecks) && failingOnly(pr, name => optional(pr, name));
+export const shownChecks = pr => warned(pr) ? "warning" : pr.checks;
+export const mergeChecks = pr => warned(pr) ? pr.otherChecks : pr.checks;
+export const sortedChecks = (pr, ignored) => failingOnly(pr, name => ignored?.has(name) || optional(pr, name)) ? pr.otherChecks ?? null : pr.checks;
 
 const reviewOf = (decision, reviewers, quorum) => {
   if (decision === "APPROVED") return quorum === true ? "approved" : null;
@@ -111,6 +120,23 @@ const quorumOf = (node, broken) => {
   if (required === null) return null;
   if (required === 0) return true;
   return objects(node.pushers) ? node.pushers.nodes.filter(r => r.state === "APPROVED" && r.authorCanPushToRepository === true).length >= required : null;
+};
+const contexts = list => Array.isArray(list) && list.every(named) ? list : null;
+const classicChecks = rule => rule === null || rule?.requiresStatusChecks === false ? [] : rule?.requiresStatusChecks === true ? contexts(rule.requiredStatusCheckContexts) : null;
+const updateChecks = rule => rule === null || rule && typeof rule === "object" && rule.requiredStatusCheckContexts === null ? [] : contexts(rule?.requiredStatusCheckContexts);
+const RULED = {
+  REQUIRED_STATUS_CHECKS: p => Array.isArray(p?.requiredStatusChecks) ? contexts(p.requiredStatusChecks.map(c => c?.context)) : null,
+  WORKFLOWS: p => Array.isArray(p?.workflows) && !p.workflows.length ? [] : null,
+  CODE_SCANNING: () => null,
+};
+const mustPassAt = ref => {
+  if (!objects(ref?.rules)) return null;
+  const lists = [classicChecks(ref.branchProtectionRule), updateChecks(ref.refUpdateRule), ...ref.rules.nodes.map(r => Object.hasOwn(RULED, r.type ?? "") ? RULED[r.type](r.parameters) : [])];
+  return lists.includes(null) ? null : lists.flat();
+};
+const mustPassOf = (node, broken) => {
+  const lists = broken ? [null] : [mustPassAt(node.baseRef), mustPassAt(node.repository?.defaultBranchRef)];
+  return lists.includes(null) ? null : [...new Set(lists.flat())].sort();
 };
 export const unsettled = pr => (pr.decision === "APPROVED" || !pr.decision && Array.isArray(pr.reviewers) && pr.reviewers.some(r => r?.state === "approved")) && typeof pr.quorum !== "boolean";
 
@@ -135,13 +161,13 @@ const namedIn = list => Array.isArray(list) && list.every(r => Boolean(named(r?.
 
 const decisionOf = decision => Object.hasOwn(DECIDED, decision ?? "") ? decision : null;
 
-function readOne(pr, { opinions, statusCheckRollup, whole, quorum = null, trunk = null } = {}) {
+function readOne(pr, { opinions, statusCheckRollup, whole, quorum = null, mustPass = null, trunk = null } = {}) {
   if (!pr || !Number.isInteger(pr.number) || pr.number <= 0 || typeof pr.isDraft !== "boolean") return null;
   const { title, reviewDecision, additions, deletions, mergeable, updatedAt } = pr;
   if (!named(title)) return null;
   const author = named(pr.author?.login), reviewers = reviewersOf(pr, author, opinions), updated = Date.parse(updatedAt);
   return {
-    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers, quorum), decision: decisionOf(reviewDecision), quorum, checks: checksOf(statusCheckRollup, whole?.checks === true), ...failuresOf(statusCheckRollup, whole?.checks === true), wholeReviews: whole?.reviews === true, namedRequests: namedIn(pr.reviewRequests),
+    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers, quorum), decision: decisionOf(reviewDecision), quorum, mustPass, checks: checksOf(statusCheckRollup, whole?.checks === true), ...failuresOf(statusCheckRollup, whole?.checks === true), wholeReviews: whole?.reviews === true, namedRequests: namedIn(pr.reviewRequests),
     additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING" ? true : mergeable === "MERGEABLE" ? false : null, updated: Number.isFinite(updated) ? updated : null, oid: named(pr.headRefOid),
     author, url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), trunk, fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
@@ -189,7 +215,7 @@ function requestedOf(node, me) {
 
 const trunkOf = node => named(node?.repository?.trunk?.name);
 const headed = (node, me, broken = false) => {
-  const pr = readOne(flat(node), node ? { ...extrasOf(node), quorum: quorumOf(node, broken), trunk: trunkOf(node) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
+  const pr = readOne(flat(node), node ? { ...extrasOf(node), quorum: quorumOf(node, broken), mustPass: mustPassOf(node, broken), trunk: trunkOf(node) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
   return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }) };
 };
 
@@ -224,10 +250,11 @@ export function readPage(text, me) {
   return pageOf(found, me, gateBroken(answer, "page"));
 }
 
-const OTHERS = ["passing", "running", "none"];
+const strings = list => Array.isArray(list) && list.every(name => typeof name === "string") ? [...list] : null;
 const failuresIn = saved => ({
-  failedChecks: Array.isArray(saved?.failedChecks) && saved.failedChecks.every(name => typeof name === "string") ? [...saved.failedChecks] : null,
+  failedChecks: strings(saved?.failedChecks), testChecks: strings(saved?.testChecks),
   otherChecks: OTHERS.includes(saved?.otherChecks) ? saved.otherChecks : null,
+  mustPass: contexts(saved?.mustPass) && [...saved.mustPass],
 });
 
 const merged = (list, more) => {
@@ -294,7 +321,7 @@ const factsOf = (node, broken) => {
   return {
     reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false, namedRequests: reviews ? namedIn(flat(node).reviewRequests) : false,
     checks: broken.has("commits") ? null : checksOf(x.statusCheckRollup, x.whole.checks), ...failuresOf(broken.has("commits") ? null : x.statusCheckRollup, x.whole.checks), updated, oid,
-    quorum: quorumOf(node, GATED.some(f => broken.has(f))), trunk: trunkOf(node),
+    quorum: quorumOf(node, GATED.some(f => broken.has(f))), mustPass: mustPassOf(node, GATED.some(f => broken.has(f))), trunk: trunkOf(node),
   };
 };
 const brokenIn = (errors, key) => !Array.isArray(errors) ? new Set()
@@ -331,11 +358,9 @@ const current = (pr, facts) => Boolean(facts) && facts.oid === pr.oid && Number.
 export const withFacts = (pr, facts) => {
   if (!current(pr, facts)) return pr;
   const reviewers = facts.reviewers ?? pr.reviewers;
-  const failures = !Array.isArray(facts.failedChecks) ? {} : {
-    failedChecks: pr.checks !== "failing" ? facts.failedChecks : Array.isArray(pr.failedChecks) ? [...new Set([...pr.failedChecks, ...facts.failedChecks])] : null,
-    otherChecks: facts.otherChecks ?? null,
-  };
-  return { ...pr, reviewers, quorum: facts.quorum ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
+  const both = key => pr.checks !== "failing" ? facts[key] ?? null : Array.isArray(pr[key]) && Array.isArray(facts[key]) ? [...new Set([...pr[key], ...facts[key]])] : null;
+  const failures = !Array.isArray(facts.failedChecks) ? {} : { failedChecks: both("failedChecks"), testChecks: both("testChecks"), otherChecks: facts.otherChecks ?? null };
+  return { ...pr, reviewers, quorum: facts.quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
 };
 
 export class Pulls {

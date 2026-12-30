@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCo
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, withFacts } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, shownChecks, withFacts } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
@@ -61,7 +61,7 @@ const foldWords = shut => shut ? "collapsed" : "expanded";
 const waitedOf = card => card.url && card.kind === "review" && Number.isFinite(card.pr.requested) ? card.pr.requested : null;
 const waitWords = card => waitedOf(card) === null ? null : `waiting ${ageWords(Date.now() - waitedOf(card))}`;
 const extraWords = card => card.extra.length ? `${card.extra.length} more: ${card.extra.map(pr => `${prLabel(pr)}, ${pr.title}`).join("; ")}` : null;
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel({ ...card.lead, status: card.status }), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, extraWords(card), agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks), stackWords(card.pr),
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel({ ...card.lead, status: card.status }), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, extraWords(card), agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(shownChecks(card.pr)), stackWords(card.pr),
   diffWords(card.pr), card.pr.conflicts ? CONFLICTS : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const heldOf = card => card.active ? card.key : null;
 const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
@@ -808,7 +808,7 @@ export default class GlassSidebar extends View {
 
   prCard(t, card, now) {
     const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
-    const checks = checksWords(pr.checks) && checksMark(t, pr.checks, `${id}-checks`);
+    const checks = checksWords(shownChecks(pr)) && checksMark(t, shownChecks(pr), `${id}-checks`);
     const waited = waitedOf(card), title = card.url
       ? this.titleRow(t, card, id, pr.title, waited === null ? null : age(now - waited), null, this.leaveMark(t, card, kind => `${id}-${kind}`, 12))
       : this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, card.opening ? openingMark(t, `${id}-opening`, 14) : this.agentMark(t, card, id));

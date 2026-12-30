@@ -166,7 +166,7 @@ export function openingMark(t, id, size) {
   return div().id(id).flex_none().accessibility_label(OPENING).child(svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(t.working).spin(900));
 }
 
-const CHECK = { passing: "checks passing", failing: "checks failing", running: "checks running" };
+const CHECK = { passing: "checks passing", failing: "checks failing", running: "checks running", warning: "optional checks failing" };
 export const checksWords = checks => CHECK[checks] ?? null;
 export const checksMark = (t, checks, id) => pullMark(t, checks, CHECK[checks], id);
 
@@ -176,7 +176,7 @@ export const threadWords = pr => pr.threads == null ? null : pr.threads ? many(p
 export const stacked = pr => Boolean(pr.base && pr.trunk) && pr.base !== pr.trunk;
 export const stackWords = pr => stacked(pr) ? `stacked on ${pr.base}` : null;
 export const CONFLICTS = "has conflicts";
-const PULL_MARK = { passing: ["circle-check-solid", "ansi2"], failing: ["octagon-x-solid", "ansi1"], running: ["clock-solid", "working"], stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
+const PULL_MARK = { passing: ["circle-check-solid", "ansi2"], failing: ["octagon-x-solid", "ansi1"], warning: ["triangle-alert-solid", "working"], running: ["clock-solid", "working"], stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
 
 export function pullMark(t, kind, words, id) {
   const [icon, color] = PULL_MARK[kind];
