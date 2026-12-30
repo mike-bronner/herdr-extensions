@@ -97,6 +97,10 @@ const optional = (pr, name) => Boolean(named(name)) && Array.isArray(pr.mustPass
 const failingOnly = (pr, left) => pr.checks === "failing" && Array.isArray(pr.failedChecks) && pr.failedChecks.length > 0 && pr.failedChecks.every(left);
 const warned = pr => OTHERS.includes(pr.otherChecks) && failingOnly(pr, name => optional(pr, name));
 export const shownChecks = pr => warned(pr) ? "warning" : pr.checks;
+export const checkGroups = pr => {
+  const names = Array.isArray(pr?.failedChecks) ? pr.failedChecks.filter(named) : [], known = Array.isArray(pr?.mustPass) && Array.isArray(pr?.testChecks);
+  return { known, blocking: names.filter(name => !known || !optional(pr, name)), optional: known ? names.filter(name => optional(pr, name)) : [] };
+};
 export const mergeChecks = pr => warned(pr) ? pr.otherChecks : pr.checks;
 export const sortedChecks = (pr, ignored) => failingOnly(pr, name => ignored?.has(name) || optional(pr, name)) ? pr.otherChecks ?? null : pr.checks;
 

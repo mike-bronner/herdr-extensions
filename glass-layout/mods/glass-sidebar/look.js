@@ -1,6 +1,8 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, h_flex } from "gpui-base";
 import { HALO, PALETTE, markFill, markInk } from "./model.js";
+import { checkGroups } from "./pulls.js";
+import { plain } from "./clones.js";
 
 export { HALO };
 const CLEAR = "#00000000";
@@ -126,6 +128,11 @@ export function prPill(t, pr, id, more = 0) {
     .accessibility_label(prLabel(pr)).child(more ? `#${pr.number} +${more}` : `#${pr.number}`);
 }
 
+export function issueBadge(t, issue, id) {
+  return h_flex().id(id).flex_none().gap(3).px(4).rounded(8).border_1().border_color(t.border).items_center().text_size(10).font_semibold().text_color(t.dim)
+    .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(9).flex_none()).child(`#${issue.number}`);
+}
+
 function face(t, name, avatar, id, label, size) {
   const fill = faceFill(t, name);
   return Avatar.new().id(id).relative().size(size).flex_none().rounded_full().bg(fill)
@@ -136,11 +143,11 @@ function face(t, name, avatar, id, label, size) {
 
 export const authorLabel = pr => pr.author ? `by ${pr.author}` : null;
 
-export const authorFace = (t, pr, id) => pr.author ? h_flex().w(RING_BOX).flex_none().justify_center()
+export const authorFace = (t, pr, id) => pr.author ? h_flex().id(`${id}-tip`).w(RING_BOX).flex_none().justify_center().tooltip(authorTip(pr))
   .child(face(t, pr.author, pr.authorAvatar, id, authorLabel(pr), FACE).border_1().border_color(t.popover)) : null;
 
 export function reviewerFace(t, r, id, parted) {
-  return h_flex().relative().size(RING_BOX).flex_none().items_center().justify_center().rounded_full().bg(t.popover)
+  return h_flex().id(`${id}-tip`).relative().size(RING_BOX).flex_none().items_center().justify_center().rounded_full().bg(t.popover).tooltip(faceTip(r))
     .when(Boolean(parted), el => el.ml(-OVERLAP).child(div().id(`${id}-gap`).absolute().top(0).left(-HAIRLINE).size(RING_BOX).rounded_full().bg(t.popover)))
     .child(face(t, r.name, r.avatar, id, faceLabel(r), PHOTO))
     .child(div().id(`${id}-ring`).absolute().top(0).left(0).size_full().rounded_full().border(STATUS_RING).border_color(ringTone(t, r)));
@@ -160,16 +167,16 @@ export const WORKTREE = "No pane open, opens a worktree in a new space";
 export const OPENING = "Opening a worktree";
 
 export function awayMark(t, id, size) {
-  return div().id(id).flex_none().accessibility_label(AWAY).child(svg("mods/glass-sidebar/external-link.svg").size(size).flex_none().text_color(t.muted));
+  return div().id(id).flex_none().accessibility_label(AWAY).tooltip(AWAY).child(svg("mods/glass-sidebar/external-link.svg").size(size).flex_none().text_color(t.muted));
 }
 
 export function openingMark(t, id, size) {
-  return div().id(id).flex_none().accessibility_label(OPENING).child(svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(t.working).spin(900));
+  return div().id(id).flex_none().accessibility_label(OPENING).tooltip(OPENING).child(svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(t.working).spin(900));
 }
 
 const CHECK = { passing: "checks passing", failing: "checks failing", running: "checks running", warning: "optional checks failing" };
 export const checksWords = checks => CHECK[checks] ?? null;
-export const checksMark = (t, checks, id) => pullMark(t, checks, CHECK[checks], id);
+export const checksMark = (t, checks, id, tip) => pullMark(t, checks, CHECK[checks], id, tip);
 
 export const diffWords = pr => pr.additions === null || pr.deletions === null ? null : `${pr.additions} lines added, ${pr.deletions} removed`;
 const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -179,10 +186,48 @@ export const stackWords = pr => stacked(pr) ? `stacked on ${pr.base}` : null;
 export const CONFLICTS = "has conflicts";
 const PULL_MARK = { passing: ["circle-check-solid", "ansi2"], failing: ["octagon-x-solid", "ansi1"], warning: ["triangle-alert-solid", "working"], running: ["clock-solid", t => tones(t).waiting], stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
 
-export function pullMark(t, kind, words, id) {
+export function pullMark(t, kind, words, id, tip = words) {
   const [icon, tone] = PULL_MARK[kind];
-  return div().id(id).flex_none().accessibility_label(words).child(svg(`mods/glass-sidebar/${icon}.svg`).size(13).flex_none().text_color(typeof tone === "function" ? tone(t) : t[tone]));
+  return div().id(id).flex_none().accessibility_label(words).tooltip(tip).child(svg(`mods/glass-sidebar/${icon}.svg`).size(13).flex_none().text_color(typeof tone === "function" ? tone(t) : t[tone]));
 }
 export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(pr.behind, "commit")} behind ${pr.base ?? "base"}` : `up to date with ${pr.base ?? "base"}`;
 export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;
 export const assignedWords = pr => pr.assignees?.length ? `assigned to ${pr.assignees.join(", ")}` : null;
+
+const SHOWN = 3;
+export const OPEN_TIP = "Click to open in the browser";
+export const upper = text => text && `${text[0].toUpperCase()}${text.slice(1)}`;
+const tip = lines => lines.filter(Boolean).map(line => plain(line, 120)).join("\n");
+const listed =names => [names.slice(0, SHOWN).map(name => plain(name, 40)).join(", "), names.length > SHOWN ? `and ${names.length - SHOWN} more` : null].filter(Boolean).join(" ");
+
+export function checksTip(pr, shown) {
+  if (shown === "passing") return "All checks passed";
+  if (shown === "running") return "Checks still running";
+  const { known, blocking, optional } = checkGroups(pr);
+  return tip([shown === "warning" ? "Only optional checks failing" : "Checks failing",
+    blocking.length ? `${known ? "Blocking" : "Failing"}: ${listed(blocking)}` : null,
+    optional.length ? `Not blocking: ${listed(optional)}` : null,
+    !known && blocking.length ? "Not known yet which ones block" : null,
+    pr.otherChecks === "running" ? "Other checks still running" : null]);
+}
+
+export const stackTip = pr => tip([upper(stackWords(pr)), `Merges into ${pr.base}, not ${pr.trunk}`]);
+export const conflictsTip = pr => tip([pr.base ? `Merge conflicts with ${pr.base}` : "Merge conflicts", "Resolve them before it can merge"]);
+export const threadsTip = pr => tip([upper(threadWords(pr)).replace("thread", "review thread")]);
+const repoIn = url => url.split("/").slice(3, 5).join("/");
+export const issueLabel = issue => `Closes issue #${issue.number}`;
+export const issueTip = issue => tip([`Closes issue #${issue.number} in ${repoIn(issue.url)}`, OPEN_TIP]);
+
+export function prTip(pr, extra = []) {
+  return tip([upper(prLabel(pr)), pr.branch && pr.base ? `${pr.branch} into ${pr.base}` : pr.base ? `Into ${pr.base}` : null,
+    pr.additions == null || pr.deletions == null ? null : `+${pr.additions} \u2212${pr.deletions} lines`, upper(behindWords(pr)),
+    extra.length ? `Also ${listed(extra.map(more => `#${more.number}`))}` : null, pr.url ? OPEN_TIP : null]);
+}
+
+export const faceTip = r => tip([faceLabel(r)]);
+export const authorTip = pr => tip([`Author: ${pr.author}`]);
+export const STATUS_TIP = { blocked: "An agent needs you", working: "An agent is working", done: "An agent is done" };
+
+export function tipped(id, label, words, el) {
+  return div().id(id).flex_none().accessibility_label(label).tooltip(words).child(el);
+}

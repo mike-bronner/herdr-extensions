@@ -69,7 +69,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -1513,7 +1513,7 @@ test("a shared pull request entry that is not one the sidebar wrote shows nothin
     assert.deepEqual(cardIds(), [], JSON.stringify(entry));
   }
   await draw412({ number: 412, draft: false, title: "Port the parser", reviewers: [{ name: "ada", state: "approved" }, { name: "bob", state: "merged" }, { name: 3, state: "approved" }, null] });
-  assert.deepEqual(marks(CARD).sort(), [`${CARD}-face-0`, `${CARD}-face-0-ring`, `${CARD}-pr`]);
+  assert.deepEqual(marks(CARD).sort(), [`${CARD}-face-0`, `${CARD}-face-0-ring`, `${CARD}-face-0-tip`, `${CARD}-pr`]);
   assert.equal(pullOf("nope", SHOP, "feature"), null);
 });
 
@@ -6333,7 +6333,7 @@ test("the Handed off section folds from its heading, and the fold is shared stat
   assert.ok(globalThis.ids.includes(CARD) && globalThis.ids.includes(away(7)));
 });
 
-test("no element the sidebar draws, in the list, the rail, the hover overlay or the usage marks, shows a tooltip, and each one that had one keeps its spoken label", async () => {
+test("only the marks, badges and faces on the cards show a tooltip, in the list and the hover overlay alike, no control, heading, pane row or usage mark shows one, and each element keeps its spoken label", async () => {
   prs.feature = [open(412, { ...FOUR, statusCheckRollup: [run_("FAILURE")] })];
   found.mine = [mine(7, { ...FOUR, statusCheckRollup: [run_("SUCCESS")] })];
   store.set("glass-sidebar.open", [SPARE_LINE, "s6"]);
@@ -6346,23 +6346,143 @@ test("no element the sidebar draws, in the list, the rail, the hover overlay or 
   const list = [...card(CARD), `${CARD}-session`, ...card(away(7)), `${away(7)}-away`, AGENT("p1"), "row-p8", "row-p9", `line-${SPARE_LINE}`, "line-s6", "usage-0"];
   const controls = ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer"];
   const rail = [RAIL_AGENT("p1"), "rail-row-p8", `rail-pr-space:s2`, `rail-pr-space:s2-pr`, `rail-pr-${AWAY_KEY}`, `rail-pr-away-${AWAY_KEY}`, "rail-card-s4", "rail-card-s6", "rail-ring-0"];
+  const tipped = [`${CARD}-pr`, `${CARD}-checks`, ...faces(CARD).map((id) => `${id}-tip`), `${CARD}-author-tip`, `${CARD}-session`, `${CARD}-status`,
+    `${away(7)}-pr`, `${away(7)}-checks`, ...faces(away(7)).map((id) => `${id}-tip`), `${away(7)}-author-tip`, `${away(7)}-away`, `${AGENT("p1")}-status`, `${AGENT("p1")}-session`];
   shownLayout = tree();
   const { view, tick } = await mount();
   await tick();
   await tick();
   const top = (await mount("top")).view;
-  for (const [place, layoutOf, viewOf, ids] of [
-    ["the open list", tree, () => view, list],
-    ["the top block", tree, () => top, controls],
-    ["the rail", () => tree(RAIL), () => view, rail],
-    ["the top block over the rail", () => tree(RAIL), () => top, controls],
-    ["the hover overlay", () => tree(RAIL), async () => (await mount("peek", { overlay: "o1" })).view, [...list, ...controls]],
+  for (const [place, layoutOf, viewOf, ids, tips] of [
+    ["the open list", tree, () => view, list, tipped],
+    ["the top block", tree, () => top, controls, []],
+    ["the rail", () => tree(RAIL), () => view, rail, [`rail-pr-away-${AWAY_KEY}`]],
+    ["the top block over the rail", () => tree(RAIL), () => top, controls, []],
+    ["the hover overlay", () => tree(RAIL), async () => (await mount("peek", { overlay: "o1" })).view, [...list, ...controls], tipped],
   ]) {
     shownLayout = layoutOf();
     draw(await viewOf());
-    assert.deepEqual([...globalThis.tips], [], place);
+    assert.deepEqual([...globalThis.tips.keys()].sort(), [...tips].sort(), place);
+    for (const id of tips) assert.ok(globalThis.tips.get(id).trim(), `${place}: ${id}`);
     for (const id of ids) assert.ok(globalThis.ids.includes(id) && globalThis.labels.get(id), `${place}: ${id}`);
   }
+});
+
+const failing = (failedChecks, extra = {}) => ({ failedChecks, mustPass: ["build"], testChecks: ["phpunit"], otherChecks: "passing", ...extra });
+const pressLink = (id) => {
+  const cx = stopCounting();
+  globalThis.logs.get(id).find(([k, button]) => k === "on_mouse_down" && button === "left")[2](null, cx);
+  globalThis.clicks.get(id)(null, cx);
+  return cx.stopped;
+};
+const TIP_VIEWS = [["the open list", () => tree(), () => mount()], ["the hover overlay", () => tree(RAIL), () => mount("peek", { overlay: "o1" })]];
+
+test("the checks mark's tooltip says plainly when checks pass or still run, and names the failing checks with the ones that block apart from the ones that do not", () => {
+  assert.equal(checksTip({}, "passing"), "All checks passed");
+  assert.equal(checksTip({}, "running"), "Checks still running");
+  assert.equal(checksTip(failing(["build", "phpunit", "codecov/patch"]), "failing"), "Checks failing\nBlocking: build, phpunit\nNot blocking: codecov/patch");
+  assert.equal(checksTip(failing(["codecov/patch"]), "warning"), "Only optional checks failing\nNot blocking: codecov/patch");
+  assert.equal(checksTip(failing(["build"], { otherChecks: "running" }), "failing"), "Checks failing\nBlocking: build\nOther checks still running");
+  assert.equal(checksTip(failing(["build", "lint"], { mustPass: null }), "failing"), "Checks failing\nFailing: build, lint\nNot known yet which ones block");
+  assert.equal(checksTip(failing(["build", "lint"], { testChecks: null }), "failing"), "Checks failing\nFailing: build, lint\nNot known yet which ones block");
+  for (const names of [null, [], ["", "  "]]) assert.equal(checksTip(failing(names), "failing"), "Checks failing", JSON.stringify(names));
+});
+
+test("the checks mark's tooltip shows at most three check names per group, says how many more fail, cuts a long name short and keeps a name with line breaks or bidi characters on one line", () => {
+  const five = ["build", "a", "b", "c", "d"];
+  assert.equal(checksTip(failing(five, { mustPass: five }), "failing"), "Checks failing\nBlocking: build, a, b and 2 more");
+  assert.equal(checksTip(failing(["build", "x", "y", "z"]), "failing"), "Checks failing\nBlocking: build\nNot blocking: x, y, z");
+  const long = checksTip(failing(["build", "n".repeat(300)]), "failing").split("\n")[2];
+  assert.ok(long.startsWith("Not blocking: nnn") && long.endsWith("…") && long.length < 60, long);
+  assert.equal(checksTip(failing(["evil\u202e name\nInjected"], { mustPass: ["evil\u202e name\nInjected"] }), "failing"), "Checks failing\nBlocking: evil name Injected");
+});
+
+test("a card's checks mark names the check that failed in its tooltip, in the open list and the hover overlay", async () => {
+  prs.feature = [open(412, { statusCheckRollup: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE", name: "phpunit" }] })];
+  await (await mount()).tick();
+  for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted()).view);
+    const words = globalThis.tips.get(`${CARD}-checks`);
+    assert.ok(words.startsWith("Checks failing\n") && words.includes("phpunit"), `${place}: ${words}`);
+    assert.ok(globalThis.labels.get(`${CARD}-checks`), place);
+  }
+});
+
+test("the stacked mark's tooltip names the parent branch it merges into and the branch it is not on", () => {
+  assert.equal(stackTip({ base: "feature/base", trunk: "main" }), "Stacked on feature/base\nMerges into feature/base, not main");
+});
+
+test("the conflict and thread marks' tooltips say what they stand for with the thread count, and the PR badge's tooltip gives its state, branches, diff size and commits behind, in the open list and the hover overlay", async () => {
+  await shownCard();
+  for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted()).view);
+    assert.equal(globalThis.tips.get(`${CARD}-conflicts`), "Merge conflicts with main\nResolve them before it can merge", place);
+    assert.equal(globalThis.tips.get(`${CARD}-threads`), "2 unresolved review threads", place);
+    assert.equal(globalThis.tips.get(`${CARD}-pr`), `Pull request #412, ready for review\nfeature into main\n+412 \u221288 lines\n7 commits behind main\n${OPEN_TIP}`, place);
+  }
+});
+
+test("the PR badge's tooltip says draft, up to date and which other pull requests the card holds, and leaves out what is not known", () => {
+  const pr = { number: 5, draft: true, branch: null, base: "main", additions: null, deletions: 3, behind: 0, url: null };
+  assert.equal(prTip(pr, [6, 7, 8, 9].map((number) => ({ number }))), "Pull request #5, draft\nInto main\nUp to date with main\nAlso #6, #7, #8 and 1 more");
+  assert.equal(prTip({ ...pr, base: null, behind: null }), "Pull request #5, draft");
+});
+
+test("a click on the PR badge or the issue badge opens its address in the browser and stops there, so the card's own action does not run, in the open list and the hover overlay", async () => {
+  await shownCard();
+  for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted()).view);
+    const kept = JSON.stringify([...store]);
+    commands = [];
+    overlays = [];
+    opened = [];
+    assert.equal(pressLink(`${CARD}-pr`), 2, place);
+    assert.equal(pressLink(`${CARD}-issue`), 2, place);
+    assert.deepEqual(opened, ["https://github.com/acme/shop/pull/412", issue(99).url], place);
+    assert.deepEqual([commands, overlays], [[], []], place);
+    assert.equal(JSON.stringify([...store]), kept, place);
+    for (const id of [`${CARD}-pr`, `${CARD}-issue`]) assert.ok(globalThis.logs.get(id).some(([k, v]) => k === "role" && v === "link"), `${place}: ${id}`);
+  }
+});
+
+test("a card whose pull request closes an issue shows a badge with the issue's number and a tooltip that names its repo, and its spoken label still names the issue", async () => {
+  prs.feature = [open(412, { closingIssuesReferences: [issue(5, "acme/web")] })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = `${CARD}-issue`;
+  assert.deepEqual(textsIn(globalThis.logs.get(id)), ["#5"]);
+  assert.equal(globalThis.tips.get(id), `Closes issue #5 in acme/web\n${OPEN_TIP}`);
+  assert.equal(globalThis.labels.get(id), "Closes issue #5");
+  assert.ok(globalThis.labels.get(CARD).includes("closes issue #5"));
+  assert.ok(holds(rowsOf(CARD)[1], id) && holds(rowsOf(CARD)[1], `${CARD}-author`));
+});
+
+test("a card with no linked issue, or one whose address the sidebar does not accept, shows no issue badge", async () => {
+  for (const refs of [[], [{ number: 9, url: "javascript:alert(9)" }], [{ number: 9, url: "https://github.com/acme/shop/issues/10" }]]) {
+    prs.feature = [open(412, { closingIssuesReferences: refs })];
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    assert.ok(globalThis.ids.includes(`${CARD}-pr`) && !globalThis.ids.includes(`${CARD}-issue`), JSON.stringify(refs));
+  }
+});
+
+test("each reviewer face's tooltip gives the login and the review state, and the author, agent, status and away marks each have a tooltip", async () => {
+  prs.feature = [open(412, { ...FOUR, author: { login: "sam" } })];
+  found.mine = [mine(7)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  FOUR_NAMES.forEach(([name, state], i) => assert.equal(globalThis.tips.get(`${CARD}-face-${i}-tip`), faceLabel({ name, state }), name));
+  assert.equal(globalThis.tips.get(`${CARD}-author-tip`), "Author: sam");
+  assert.equal(globalThis.tips.get(`${CARD}-session`), "Codex agent session open");
+  assert.equal(globalThis.tips.get(`${AGENT("p1")}-status`), "An agent needs you");
+  assert.equal(globalThis.labels.get(`${AGENT("p1")}-status`), STATUS.blocked);
+  assert.equal(globalThis.tips.get(`${away(7)}-away`), AWAY);
 });
 
 const { ADD, CLONES, Clones, FETCH, OPENING, QUICK, SCAN, SCRIPT, SETTLE, addressOf, clonesFor, folderName, readClones, slug, worktreePath, worktreeRoot } = await import("../mods/glass-sidebar/clones.js");
@@ -11029,7 +11149,7 @@ const parentOf = (log, id) => {
   }
   return null;
 };
-const listMark = (id) => JSON.stringify(kids(parentOf(globalThis.logs.get(id), `${id}-title`)).at(-1));
+const listMark = (id) => without(kids(parentOf(globalThis.logs.get(id), `${id}-title`)).at(-1));
 const railMark = (id) => JSON.stringify(kids(globalThis.logs.get(id))[0]);
 
 test("an agent card and a pull request card, and their rail tiles, show and speak the most pressing status when the lead pane has a less pressing one", async () => {
