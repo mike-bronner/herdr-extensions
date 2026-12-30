@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13369,7 +13369,7 @@ test("a further page that answers no conflicts after the other route landed a co
   assert.deepEqual(search.shown().review.map((pr) => [pr.conflicts, pr.checked]), [[false, T2]]);
 });
 
-const { AGAIN: MERGE_AGAIN, MERGE, MERGES, Merges, STUCK, conflicted, mergeClones, mergeFor, mergesOf, readMerge, triable } = await import("../mods/glass-sidebar/merges.js");
+const { AGAIN: MERGE_AGAIN, GIT, MERGE, MERGES, Merges, STEPS, conflicted, stuckAfter, mergeClones, mergeFor, mergesOf, readMerge, triable } = await import("../mods/glass-sidebar/merges.js");
 const { AT_ONCE } = await import("../mods/glass-sidebar/repos.js");
 const { conflictsTip } = await import("../mods/glass-sidebar/look.js");
 const HEAD_OID = "a".repeat(40), BASE_OID = "b".repeat(40), LOCAL_OID = "c".repeat(40);
@@ -13509,8 +13509,7 @@ test("a trial merge that gives no count is tried again only after a wait, also a
 test("a count against the clone's older copy of the base is tried again after a wait, keeps showing while a try gives no answer, and becomes exact once the clone holds GitHub's base commit", async () => {
   const remotes = { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\n", stderr: "" };
   let answer = (base) => base === LOCAL_OID ? treeOut("old.js") : { code: 1, stdout: "", stderr: "not something we can merge" };
-  globalThis.host.exec = async (command, args) => args[0] === "remote" ? remotes : { code: 0, stdout: `${LOCAL_OID} commit refs/remotes/origin/main\n`, stderr: "" };
-  globalThis.host.scan = async (command, args) => answer(args[3]);
+  globalThis.host.scan = async (command, args) => args[1] !== GIT ? answer(args[3]) : args[3] === "remote" ? remotes : { code: 0, stdout: `${LOCAL_OID} commit refs/remotes/origin/main\n`, stderr: "" };
   const merges = new Merges(null), cards = [{ pr: conflicting(), clones: [{ path: WEB, name: "web" }] }];
   const step = async (at) => {
     Date.now = () => at;
@@ -13532,37 +13531,142 @@ test("a count against the clone's older copy of the base is tried again after a 
   assert.equal(await step(NOW + 100 * MERGE_AGAIN), 0);
 });
 
-test("no more trial merges run at once than the limit however many cards are due, the next starts as one ends, and one that never answers frees its place after a while, saves no count and is tried again later, while its late answer still counts", async () => {
-  const held = new Map();
-  globalThis.host.scan = (command, args, { cwd }) => new Promise((resolve) => held.set(cwd, resolve));
+const MISSING = { code: 1, stdout: "", stderr: "not something we can merge" };
+const heldRuns = () => {
+  const held = [], seen = { running: 0, most: 0 };
+  const hold = (command, args, { cwd }) => new Promise((resolve) => {
+    seen.most = Math.max(seen.most, ++seen.running);
+    held.push({ what: command === "sh" ? args[3] : args[0], cwd, answer: (r) => (seen.running--, resolve(r)) });
+  });
+  globalThis.host.scan = globalThis.host.exec = hold;
+  return { held, seen, at: (cwd) => held.filter((h) => h.cwd === cwd) };
+};
+
+test("no more trial merges run at once than the limit however many cards are due, the next starts as one ends, and one that never answers gives up its card after a while but keeps its place until its git process ends", async () => {
+  const { held, seen, at } = heldRuns();
   const cards = Array.from({ length: AT_ONCE + 4 }, (_, i) => ({ pr: conflicting({ url: urlOf(i + 1) }), clones: [{ path: `/c/${i + 1}`, name: "web" }] }));
-  const merges = new Merges(null), looks = new Map();
+  const merges = new Merges(null), looks = new Map(), late = stuckAfter(cards[0].clones);
   const start = (at) => merges.due(cards, at).map((job) => (looks.set(job.pr.url, merges.look(job)), job.pr.url));
   assert.deepEqual(start(NOW), cards.slice(0, AT_ONCE).map((c) => c.pr.url));
   await settle();
-  assert.deepEqual([...held.keys()], cards.slice(0, AT_ONCE).map((c) => c.clones[0].path));
+  assert.deepEqual(held.map((h) => h.cwd), cards.slice(0, AT_ONCE).map((c) => c.clones[0].path));
   assert.deepEqual(start(NOW + 1), []);
-  held.get("/c/1")(treeOut("a.js"));
+  at("/c/1")[0].answer(treeOut("a.js"));
   await looks.get(urlOf(1));
   assert.deepEqual(start(NOW + 1), [urlOf(AT_ONCE + 1)]);
-  assert.deepEqual(start(NOW + STUCK - 1), []);
-  const freed = cards.slice(AT_ONCE + 1).map((c) => c.pr.url);
-  assert.deepEqual(start(NOW + STUCK), freed);
-  for (let n = 2; n <= AT_ONCE; n++) assert.deepEqual(merges.shown()[urlOf(n)], { head: HEAD_OID, base: BASE_OID, total: null, at: NOW + STUCK }, String(n));
-  held.get("/c/2")(treeOut("late.js"));
-  held.get("/c/3")({ code: 1, stdout: "", stderr: "not something we can merge" });
+  assert.deepEqual(start(NOW + late - 1), []);
+  assert.deepEqual(start(NOW + late), []);
+  for (let n = 2; n <= AT_ONCE; n++) assert.deepEqual(merges.shown()[urlOf(n)], { head: HEAD_OID, base: BASE_OID, total: null, at: NOW + late }, String(n));
+  at("/c/2")[0].answer(treeOut("late.js"));
+  at("/c/3")[0].answer(MISSING);
   await Promise.all([looks.get(urlOf(2)), looks.get(urlOf(3))]);
   assert.deepEqual(mergeFor(merges.shown(), conflicting({ url: urlOf(2) })).files, ["late.js"]);
   assert.equal(merges.shown()[urlOf(3)].total, null);
-  assert.deepEqual(start(NOW + STUCK + MERGE_AGAIN - 1), []);
-  const [stale, staleLook] = [held.get("/c/4"), looks.get(urlOf(4))];
-  assert.deepEqual(start(NOW + STUCK + MERGE_AGAIN), cards.slice(2, AT_ONCE).map((c) => c.pr.url));
-  stale(treeOut("stale.js"));
-  await staleLook;
-  assert.equal(merges.shown()[urlOf(4)].total, null);
-  held.get("/c/4")(treeOut("fresh.js"));
-  await looks.get(urlOf(4));
-  assert.deepEqual(mergeFor(merges.shown(), conflicting({ url: urlOf(4) })).files, ["fresh.js"]);
+  assert.deepEqual(at("/c/3").map((h) => h.what), [BASE_OID]);
+  assert.deepEqual(start(NOW + late), [urlOf(AT_ONCE + 2), urlOf(AT_ONCE + 3)]);
+  assert.deepEqual(start(NOW + late + MERGE_AGAIN), []);
+  assert.equal(seen.running, AT_ONCE);
+  for (const n of [5, 6, AT_ONCE + 1, AT_ONCE + 2, AT_ONCE + 3]) at(`/c/${n}`)[0].answer(MISSING);
+  await settle();
+  assert.equal(seen.running, 1);
+  assert.deepEqual(start(NOW + late + MERGE_AGAIN), [3, 4, 5, 6, AT_ONCE + 4].map((n) => urlOf(n)));
+  await settle();
+  assert.deepEqual([at("/c/4").length, seen.running, seen.most], [2, AT_ONCE, AT_ONCE]);
+});
+
+test("a healthy trial merge through several slow clones is not given up, while one given up starts no further git process", async () => {
+  const { held, seen } = heldRuns();
+  const clones = ["/c/1", "/c/2", "/c/3"].map((path) => ({ path, name: "web" })), cards = [{ pr: conflicting(), clones }];
+  const steps = STEPS * clones.length, slow = 20000 - 1, remotes = { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\n", stderr: "" };
+  const merges = new Merges(null), [job] = merges.due(cards, NOW), looking = merges.look(job);
+  for (let n = 1; n <= steps; n++) {
+    await settle();
+    assert.equal(held.length, n);
+    assert.deepEqual(merges.due(cards, NOW + n * slow), []);
+    assert.equal(merges.at(urlOf(7)), null, String(n));
+    const { what, cwd } = held[n - 1];
+    held[n - 1].answer(what === "remote" ? remotes : what === "for-each-ref" ? { code: 0, stdout: `${LOCAL_OID} commit refs/remotes/origin/main\n`, stderr: "" } : what === LOCAL_OID && cwd === "/c/3" ? treeOut("old.js") : MISSING);
+  }
+  Date.now = () => NOW + steps * slow;
+  await looking;
+  assert.equal(NOW + steps * slow < NOW + stuckAfter(clones), true);
+  assert.deepEqual(held.map((h) => [h.what, h.cwd]), [...clones.map((c) => [BASE_OID, c.path]), ...clones.flatMap((c) => [["remote", c.path], ["for-each-ref", c.path], [LOCAL_OID, c.path]])]);
+  assert.deepEqual(mergeFor(merges.shown(), conflicting()), { head: HEAD_OID, base: BASE_OID, total: 1, files: ["old.js"], exact: false, at: NOW + steps * slow });
+  held.length = 0;
+  const given = new Merges(null), [stuck] = given.due(cards, NOW), stalled = given.look(stuck);
+  await settle();
+  assert.deepEqual(given.due(cards, NOW + stuckAfter(clones)), []);
+  assert.equal(given.at(urlOf(7)).total, null);
+  held[0].answer(MISSING);
+  await stalled;
+  await settle();
+  assert.deepEqual(held.map((h) => [h.what, h.cwd]), [[BASE_OID, "/c/1"]]);
+  assert.equal(seen.running, 0);
+});
+
+test("a late answer from a trial merge that was given up is saved only while nothing newer has run for the card: not over an exact answer, not over a newer commit, and a late clean merge removes the count", async () => {
+  const { held, at } = heldRuns();
+  const clones = [{ path: "/c/1", name: "web" }], late = stuckAfter(clones), NEWER = "e".repeat(40);
+  const run = (merges, cards, now) => merges.due(cards, now).map((job) => merges.look(job));
+  const older = { head: HEAD_OID, base: BASE_OID, total: 1, files: ["old.js"], exact: false, at: NOW };
+  const exactAfter = new Merges({ [urlOf(7)]: older }), cards = [{ pr: conflicting(), clones }];
+  const [stale] = run(exactAfter, cards, NOW + MERGE_AGAIN);
+  await settle();
+  assert.deepEqual(run(exactAfter, cards, NOW + MERGE_AGAIN + late), []);
+  assert.deepEqual(mergeFor(exactAfter.shown(), conflicting()), { ...older, at: NOW + MERGE_AGAIN + late });
+  const [fresh] = run(exactAfter, cards, NOW + 2 * MERGE_AGAIN + late);
+  await settle();
+  assert.equal(at("/c/1").length, 2);
+  Date.now = () => NOW + 3 * MERGE_AGAIN;
+  at("/c/1")[1].answer(treeOut("fresh.js"));
+  await fresh;
+  at("/c/1")[0].answer(treeOut("stale.js"));
+  await stale;
+  assert.deepEqual(mergeFor(exactAfter.shown(), conflicting()), { head: HEAD_OID, base: BASE_OID, total: 1, files: ["fresh.js"], exact: true, at: NOW + 3 * MERGE_AGAIN });
+  held.length = 0;
+  const newer = new Merges(null);
+  const [first] = run(newer, cards, NOW);
+  await settle();
+  assert.deepEqual(run(newer, cards, NOW + late), []);
+  const moved = [{ pr: conflicting({ oid: NEWER }), clones }], [second] = run(newer, moved, NOW + late);
+  await settle();
+  at("/c/1")[0].answer(treeOut("stale.js"));
+  await first;
+  assert.equal(newer.at(urlOf(7)).head, HEAD_OID);
+  assert.equal(newer.at(urlOf(7)).total, null);
+  at("/c/1")[1].answer(MISSING);
+  await settle();
+  at("/c/1")[2].answer({ code: 128, stdout: "", stderr: "fatal" });
+  await second;
+  assert.deepEqual([newer.at(urlOf(7)).head, newer.at(urlOf(7)).total], [NEWER, null]);
+  held.length = 0;
+  const cleaned = new Merges({ [urlOf(7)]: older }), [gone] = run(cleaned, cards, NOW + MERGE_AGAIN);
+  await settle();
+  run(cleaned, cards, NOW + MERGE_AGAIN + late);
+  Date.now = () => NOW + 2 * MERGE_AGAIN;
+  at("/c/1")[0].answer({ code: 0, stdout: `${"d".repeat(40)}\0`, stderr: "" });
+  await gone;
+  assert.deepEqual(cleaned.at(urlOf(7)), { head: HEAD_OID, base: BASE_OID, total: 0, exact: true, at: NOW + 2 * MERGE_AGAIN });
+  assert.equal(mergeFor(cleaned.shown(), conflicting()), null);
+});
+
+test("an exact trial merge that comes out clean removes an earlier count from an older copy of the base and is not worked out again for the same commits, also after a restart, while a new commit runs it again", async () => {
+  const runs = [];
+  globalThis.host.scan = async (command, args, { cwd }) => (runs.push([args[3], cwd]), { code: 0, stdout: `${"d".repeat(40)}\0`, stderr: "" });
+  const older = { head: HEAD_OID, base: BASE_OID, total: 2, files: ["a.js", "b.js"], exact: false, at: NOW };
+  const merges = new Merges({ [urlOf(7)]: older }), cards = [{ pr: conflicting(), clones: [{ path: WEB, name: "web" }, { path: "/Users/m/other", name: "other" }] }];
+  assert.deepEqual(mergeFor(merges.shown(), conflicting()), older);
+  Date.now = () => NOW + MERGE_AGAIN;
+  await Promise.all(merges.due(cards, NOW + MERGE_AGAIN).map((job) => merges.look(job)));
+  assert.deepEqual(runs, [[BASE_OID, WEB]]);
+  assert.deepEqual(merges.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: 0, exact: true, at: NOW + MERGE_AGAIN } });
+  assert.equal(mergeFor(merges.shown(), conflicting()), null);
+  const restarted = new Merges(JSON.parse(JSON.stringify(merges.shown())));
+  assert.deepEqual(restarted.shown(), merges.shown());
+  assert.equal(mergeFor(restarted.shown(), conflicting()), null);
+  for (const m of [merges, restarted]) assert.deepEqual(m.due(cards, NOW + 100 * MERGE_AGAIN), []);
+  assert.equal(restarted.due([{ ...cards[0], pr: conflicting({ oid: "e".repeat(40) }) }], NOW + 100 * MERGE_AGAIN).length, 1);
+  for (const saved of [{ total: 0, exact: false }, { total: 0 }, { total: 0, exact: "yes" }]) assert.deepEqual(mergesOf({ [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, at: NOW, ...saved } })[urlOf(7)], { head: HEAD_OID, base: BASE_OID, total: null, at: NOW }, JSON.stringify(saved));
 });
 
 test("a trial merge takes the card's own checkout on this Mac for a card with a pane or a worktree with no pane, the found clones for a card with neither, and nothing for a checkout on another machine", () => {
@@ -13597,9 +13701,9 @@ test("saved trial merges keep only pull requests the sidebar still knows", () =>
 const realRun = (env) => (command, args, options) => new Promise((resolve) => execFile(command, args, { cwd: options.cwd, timeout: options.timeout, env: { ...process.env, ...env } },
   (error, stdout, stderr) => resolve({ code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stdout, stderr })));
 
-function scratchRepo(root) {
+function scratchRepo(root, format = "sha1") {
   const dir = join(root, "web"), git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
-  execFileSync("git", ["init", "-q", "-b", "main", dir]);
+  execFileSync("git", ["init", "-q", "-b", "main", `--object-format=${format}`, dir]);
   for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"]]) git("config", key, value);
   const write = (name, text) => execFileSync("sh", ["-c", 'printf "%s\\n" "$2" > "$1"', "sh", join(dir, name), text]);
   for (const name of ["a.js", "b c.js", "d.js", "--help"]) write(name, "start");
@@ -13640,7 +13744,7 @@ test("a trial merge, run for real by git on a scratch repo, counts and names the
     assert.equal(repo.state(), before);
     assert.deepEqual(readdirSync(temp), []);
     assert.deepEqual(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), { total: 3, files: ["--help", "a.js", "b c.js"], exact: false });
-    assert.equal(await conflicted(conflicting({ oid: repo.base, baseOid: repo.older, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), null);
+    assert.deepEqual(await conflicted(conflicting({ oid: repo.base, baseOid: repo.older, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), { total: 0, exact: true });
     assert.equal(await conflicted(conflicting({ oid: LOCAL_OID, baseOid: repo.base, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), null);
     assert.equal(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID, base: "develop", url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), null);
     assert.equal(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID, url: urlOf(7, "acme/other") }), [{ path: repo.dir, name: "web" }]), null);
@@ -13713,30 +13817,131 @@ test("a trial merge in a partial clone that lacks the files fetches nothing and 
   }
 });
 
-test("a clone that holds both commits answers before any clone's older copy of the base branch, also when that older copy merges cleanly", async () => {
+test("a trial merge in a shallow clone gives the exact count while the clone's history reaches the merge base, no count when it does not, and leaves the shallow file as it was", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), temp = join(root, "tmp");
+  execFileSync("mkdir", [temp]);
+  try {
+    const source = join(root, "source"), git = (...args) => execFileSync("git", args, { cwd: source, stdio: "pipe" }).toString().trim();
+    execFileSync("git", ["init", "-q", "-b", "main", source]);
+    for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"]]) git("config", key, value);
+    const commit = (name, text, message) => (writeFileSync(join(source, name), `${text}\n`), git("add", "-A"), git("commit", "-qm", message), git("rev-parse", "HEAD"));
+    for (const n of [1, 2, 3]) commit(`old-${n}.txt`, String(n), `old ${n}`);
+    commit("a.js", "start", "start");
+    git("switch", "-qc", "feature");
+    const head = commit("a.js", "theirs", "feature");
+    git("switch", "-q", "main");
+    const base = commit("a.js", "ours", "main");
+    const clone = (depth) => {
+      const dir = join(root, `shallow-${depth}`);
+      execFileSync("git", ["clone", "-q", `--depth=${depth}`, "--no-single-branch", `file://${source}`, dir], { stdio: "pipe" });
+      return dir;
+    };
+    const deep = clone(2), cut = clone(1), file = (dir) => join(dir, ".git/shallow"), state = (dir) => [readFileSync(file(dir), "utf8"), statSync(file(dir)).mtimeMs, execFileSync("git", ["count-objects", "-v"], { cwd: dir }).toString()];
+    const before = [state(deep), state(cut)];
+    assert.ok(readFileSync(file(deep), "utf8").length > 0);
+    globalThis.host.scan = globalThis.host.exec = realRun({ TMPDIR: temp });
+    assert.deepEqual(await conflicted(conflicting({ oid: head, baseOid: base }), [{ path: deep, name: "web" }]), { total: 1, files: ["a.js"], exact: true });
+    assert.equal(await conflicted(conflicting({ oid: head, baseOid: base }), [{ path: cut, name: "web" }]), null);
+    assert.deepEqual([state(deep), state(cut)], before);
+    assert.deepEqual(readdirSync(temp), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a trial merge counts the same whatever your own attributes file says, while the same merge run in the clone takes it", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), home = join(root, "home"), xdg = join(root, "xdg");
+  try {
+    const repo = scratchRepo(root), pr = conflicting({ oid: repo.head, baseOid: repo.base }), clones = [{ path: repo.dir, name: "web" }];
+    for (const dir of [join(home, ".config/git"), join(xdg, "git")]) {
+      execFileSync("mkdir", ["-p", dir]);
+      writeFileSync(join(dir, "attributes"), "* merge=union\n");
+    }
+    for (const env of [{ HOME: home, XDG_CONFIG_HOME: "" }, { HOME: home, XDG_CONFIG_HOME: xdg }]) {
+      const where = JSON.stringify(env), full = { ...process.env, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), ...env };
+      assert.equal(spawnSync("git", ["merge-tree", "--write-tree", "--name-only", repo.base, repo.head], { cwd: repo.dir, env: full }).status, 0, where);
+      globalThis.host.scan = globalThis.host.exec = realRun(env);
+      assert.deepEqual(await conflicted(pr, clones), { total: 3, files: ["--help", "a.js", "b c.js"], exact: true }, where);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a trial merge in a sha256 repository counts the files that conflict against GitHub's base commit and the clone's own copy of the base, and the count shows on the card", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-")));
+  try {
+    const repo = scratchRepo(root, "sha256"), clones = [{ path: repo.dir, name: "web" }];
+    assert.deepEqual([repo.head.length, repo.base.length, repo.older.length], [64, 64, 64]);
+    globalThis.host.scan = globalThis.host.exec = realRun({});
+    const pr = conflicting({ oid: repo.head, baseOid: repo.base }), merges = new Merges(null);
+    await Promise.all(merges.due([{ pr, clones }], NOW).map((job) => merges.look(job)));
+    assert.deepEqual(mergeFor(merges.shown(), pr), { head: repo.head, base: repo.base, total: 3, files: ["--help", "a.js", "b c.js"], exact: true, at: NOW });
+    assert.deepEqual(await conflicted(conflicting({ oid: repo.head, baseOid: "f".repeat(64) }), clones), { total: 3, files: ["--help", "a.js", "b c.js"], exact: false });
+    assert.deepEqual(await conflicted(conflicting({ oid: repo.base, baseOid: repo.older }), clones), { total: 0, exact: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a trial merge counts the files of the card's own clone and runs no driver whatever git settings, repository paths, shallow or graft file your environment passes, while the same merge run in the clone takes them", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), ran = [1, 2].map((n) => join(root, `ran-${n}`)), attributes = join(root, "attributes");
+  try {
+    const repo = scratchRepo(root), other = join(root, "other");
+    execFileSync("git", ["init", "-q", "-b", "main", other]);
+    writeFileSync(attributes, "* merge=env\n");
+    writeFileSync(join(root, "shallow"), `${repo.head}\n`);
+    writeFileSync(join(root, "grafts"), `${repo.head}\n`);
+    const otherBefore = execFileSync("git", ["count-objects", "-v"], { cwd: other }).toString(), before = repo.state();
+    const params = { GIT_CONFIG_PARAMETERS: `'core.attributesfile'='${attributes}' 'merge.env.driver'='touch ${ran[0]}; exit 1'` };
+    const counted = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.attributesFile", GIT_CONFIG_VALUE_0: attributes, GIT_CONFIG_KEY_1: "merge.env.driver", GIT_CONFIG_VALUE_1: `touch ${ran[1]}; exit 1` };
+    const paths = { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other, GIT_COMMON_DIR: join(other, ".git"), GIT_INDEX_FILE: join(other, ".git/index"), GIT_OBJECT_DIRECTORY: join(other, ".git/objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: join(other, ".git/objects") };
+    const history = { GIT_SHALLOW_FILE: join(root, "shallow"), GIT_GRAFT_FILE: join(root, "grafts") };
+    const noDriver = () => assert.deepEqual(ran.map((p) => existsSync(p)), [false, false]);
+    for (const [env, check] of [[params, noDriver], [counted, noDriver], [paths, () => assert.equal(execFileSync("git", ["count-objects", "-v"], { cwd: other }).toString(), otherBefore)], [history, () => {}]]) {
+      globalThis.host.scan = globalThis.host.exec = realRun(env);
+      assert.deepEqual(await conflicted(conflicting({ oid: repo.head, baseOid: repo.base }), [{ path: repo.dir, name: "web" }]), { total: 3, files: ["--help", "a.js", "b c.js"], exact: true }, Object.keys(env).join(" "));
+      assert.deepEqual(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID }), [{ path: repo.dir, name: "web" }]), { total: 3, files: ["--help", "a.js", "b c.js"], exact: false }, Object.keys(env).join(" "));
+      check();
+      assert.equal(repo.state(), before);
+    }
+    const inClone = (env) => spawnSync("git", ["merge-tree", "--write-tree", "--name-only", repo.base, repo.head], { cwd: repo.dir, env: { ...process.env, ...env } }).status;
+    assert.equal(inClone(params), 1);
+    assert.deepEqual(ran.map((p) => existsSync(p)), [true, false]);
+    assert.equal(inClone(counted), 1);
+    assert.deepEqual(ran.map((p) => existsSync(p)), [true, true]);
+    assert.equal(spawnSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: repo.dir, env: { ...process.env, ...paths } }).stdout.toString().trim(), join(other, ".git"));
+    for (const one of Object.entries(history)) assert.notEqual(inClone(Object.fromEntries([one])), 1, one[0]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a clone that holds both commits answers before any clone's older copy of the base branch, also when that older copy merges cleanly, an exact clean merge answers with no conflict, and a clean merge against one clone's older copy goes on to the next clone's count", async () => {
   const OLDER = "/Users/m/older", BOTH = "/Users/m/both", runs = [];
   const remotes = { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\norigin\tgit@github.com:acme/web.git (push)\n", stderr: "" };
   const missing = { code: 1, stdout: "", stderr: "not something we can merge" }, clean = { code: 0, stdout: `${"d".repeat(40)}\0`, stderr: "" };
   const look = async (olderAnswer, bothAnswer) => {
     runs.length = 0;
-    globalThis.host.exec = async (command, args, { cwd }) => (runs.push([args[0], cwd]), args[0] === "remote" ? remotes : { code: 0, stdout: `${LOCAL_OID} commit refs/remotes/origin/main\n`, stderr: "" });
-    globalThis.host.scan = async (command, args, { cwd }) => (runs.push([args.slice(3).join(" "), cwd]), cwd === BOTH ? bothAnswer(args[3]) : args[3] === LOCAL_OID ? olderAnswer : missing);
+    globalThis.host.scan = async (command, args, { cwd }) => args[1] === GIT ? (runs.push([args[3], cwd]), args[3] === "remote" ? remotes : { code: 0, stdout: `${LOCAL_OID} commit refs/remotes/origin/main\n`, stderr: "" })
+      : (runs.push([args.slice(3).join(" "), cwd]), cwd === BOTH ? bothAnswer(args[3]) : args[3] === LOCAL_OID ? olderAnswer : missing);
     return conflicted(conflicting(), [{ path: OLDER, name: "web" }, { path: BOTH, name: "web" }]);
   };
   for (const olderAnswer of [clean, treeOut("old.js")]) {
     assert.deepEqual(await look(olderAnswer, () => treeOut("a.js", "b.js")), { total: 2, files: ["a.js", "b.js"], exact: true });
     assert.deepEqual(runs, [[`${BASE_OID} ${HEAD_OID}`, OLDER], [`${BASE_OID} ${HEAD_OID}`, BOTH]]);
-    assert.equal(await look(olderAnswer, () => clean), null);
+    assert.deepEqual(await look(olderAnswer, () => clean), { total: 0, exact: true });
   }
   assert.deepEqual(await look(treeOut("old.js"), (base) => base === BASE_OID ? missing : treeOut("x.js")), { total: 1, files: ["old.js"], exact: false });
   assert.deepEqual(runs.map(([what, cwd]) => [what.split(" ")[0], cwd]), [[BASE_OID, OLDER], [BASE_OID, BOTH], ["remote", OLDER], ["for-each-ref", OLDER], [LOCAL_OID, OLDER]]);
   assert.equal(await look(clean, () => missing), null);
+  assert.deepEqual(await look(clean, (base) => base === BASE_OID ? missing : treeOut("x.js")), { total: 1, files: ["x.js"], exact: false });
+  assert.deepEqual(runs.map(([what, cwd]) => [what.split(" ")[0], cwd]), [[BASE_OID, OLDER], [BASE_OID, BOTH], ["remote", OLDER], ["for-each-ref", OLDER], [LOCAL_OID, OLDER], ["remote", BOTH], ["for-each-ref", BOTH], [LOCAL_OID, BOTH]]);
 });
 
 test("a base branch name git could read as an option or a pattern starts no git command that carries it", async () => {
   const calls = [];
-  globalThis.host.exec = async (command, args) => (calls.push(args), { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\n", stderr: "" });
-  globalThis.host.scan = async (command, args) => (calls.push(args.slice(2)), { code: 1, stdout: "", stderr: "not something we can merge" });
+  globalThis.host.scan = async (command, args) => (calls.push(args.slice(2)), args[1] === GIT ? { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\n", stderr: "" } : { code: 1, stdout: "", stderr: "not something we can merge" });
   for (const base of ["-x", "--upload-pack=touch", "a b", "main~1", "x:y", "a*", "a?", "a[b", "a\\b", "a^", "a\nb"]) {
     calls.length = 0;
     assert.equal(await conflicted(conflicting({ base }), [{ path: WEB, name: "web" }]), null, base);
@@ -13803,7 +14008,7 @@ test("a card draws with its conflicts tooltip while its trial merge never answer
   draw(mounted.view);
   assert.deepEqual(runs, ["/wt/shop/feature"]);
   assert.equal(globalThis.tips.get(`${CARD}-conflicts`), "Merge conflicts with main\nResolve them before it can merge");
-  Date.now = () => NOW + STUCK;
+  Date.now = () => NOW + stuckAfter(runs);
   await mounted.tick();
   draw(mounted.view);
   assert.deepEqual(runs, ["/wt/shop/feature"]);
