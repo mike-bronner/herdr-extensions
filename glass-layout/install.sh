@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(dirname "$here")
 home=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
 mods="glass-layout/mods/glass glass-layout/mods/side-panels glass-layout/mods/glass-sidebar glass-layout/mods/join-space browser-panel/mods/sheet-tabs-browser browser-panel/mods/browser usage/mods/usage copy-indicator/mods/copy-indicator notification-badge/mods/agent-alerts close-tab/mods/close-tab close-tab/mods/close-tab-menu"
@@ -20,10 +20,12 @@ for mod in $mods; do
   fi
 done
 
-if [ -L "$layout" ]; then
-  echo "$layout is a symlink. Replace it with a file, then run this again. Nothing was installed." >&2
-  exit 1
-fi
+for file in "$layout" "$record"; do
+  if [ -L "$file" ]; then
+    echo "$file is a symlink. Replace it with a file, then run this again. Nothing was installed." >&2
+    exit 1
+  fi
+done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/glass-install.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -42,14 +44,19 @@ if [ -f "$layout" ] && ! cmp -s "$layout" "$shipped" && ! { [ -f "$record" ] && 
   : > "$work/bases"
   if [ -f "$record" ] && jq -e -s 'length == 1' "$record" >/dev/null 2>&1; then
     jq -c . "$record" > "$work/bases"
-  elif command -v git >/dev/null 2>&1 && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+  elif command -v git >/dev/null 2>&1 && [ "$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" = "$repo" ]; then
+    jq -c . "$shipped" > "$work/shipped"
     for commit in $(git -C "$repo" log --format=%H -- glass-layout/layouts/glass.json); do
       git -C "$repo" show "$commit:glass-layout/layouts/glass.json" > "$work/version" 2>/dev/null || continue
       if jq -e -s 'length == 1' "$work/version" >/dev/null 2>&1; then
         jq -c . "$work/version" >> "$work/bases"
       fi
     done
-    jq -c . "$shipped" >> "$work/bases"
+    if grep -qvxF -f "$work/shipped" "$work/bases"; then
+      cat "$work/shipped" >> "$work/bases"
+    else
+      : > "$work/bases"
+    fi
   fi
   plan=$work/plan
   jq -n --slurpfile ours "$layout" --slurpfile theirs "$shipped" --slurpfile bases "$work/bases" -f "$here/merge-layout.jq" > "$plan"
@@ -67,26 +74,43 @@ fi
 
 mkdir -p "$home/layouts" "$home/themes" "$home/mods"
 backup=
+undo=
 if [ -f "$layout" ] && ! cmp -s "$new" "$layout"; then
-  backup=$layout.pre-install-$(date +%Y%m%d-%H%M%S)
+  backup=$(mktemp "$layout.pre-install-$(date +%Y%m%d-%H%M%S)-XXXX")
   cp -p "$layout" "$backup"
+  if [ -f "$record" ]; then
+    cp -p "$record" "$record.pre-install-${backup##*.pre-install-}"
+    undo="copy $backup back to $layout, and $record.pre-install-${backup##*.pre-install-} back to $record"
+  else
+    undo="copy $backup back to $layout, and delete $record"
+  fi
 fi
 staged=$(mktemp "$home/layouts/.glass.json.XXXXXX")
-cp "$new" "$staged"
+if [ -f "$layout" ]; then
+  cp -p "$layout" "$staged"
+  cat "$new" > "$staged"
+else
+  cp "$new" "$staged"
+  chmod 644 "$staged"
+fi
 mv -f "$staged" "$layout"
-cp "$shipped" "$record"
-cp "$here/layouts/glass.svg" "$home/layouts/"
 if [ -n "$backup" ]; then
-  echo "Installed the Glass layout. Your earlier layout is in $backup. To undo, copy it back to $layout."
+  echo "Installed the Glass layout. Your earlier layout is in $backup. To undo, $undo."
 fi
 if [ -n "$plan" ] && [ "$(jq '.kept | length' "$plan")" -gt 0 ]; then
   echo "Kept from your layout:"
   jq -r '.kept[] | "  " + .' "$plan"
 fi
 if [ -n "$plan" ] && [ "$(jq '.replaced | length' "$plan")" -gt 0 ]; then
-  echo "No record shows which layout you installed before, so these took the shipped value:"
+  echo "No record shows which layout you installed before, so these follow the shipped layout. If you had changed or removed one of them, do it again:"
   jq -r '.replaced[] | "  " + .' "$plan"
 fi
+if [ -n "$plan" ] && [ "$(jq '.reordered | length' "$plan")" -gt 0 ]; then
+  echo "These take the shipped order of their blocks, because your order could not be kept:"
+  jq -r '.reordered[] | "  " + .' "$plan"
+fi
+cp "$shipped" "$record"
+cp "$here/layouts/glass.svg" "$home/layouts/"
 cp "$here/themes/glass-light.json" "$here/themes/glass-dark.json" "$home/themes/"
 for mod in $mods; do
   mkdir -p "$home/mods/$(basename "$mod")"

@@ -173,11 +173,12 @@ function installWith(home, env, path = "/usr/bin:/bin", at = script) {
   return spawnSync("sh", [at], { env: { HOME: home, HERDR_APP_HOME: home, PATH: path, ...env }, encoding: "utf8" });
 }
 
-function withHistory(home, versions) {
-  const clone = join(home, "clone");
+function withHistory(home, versions, nested = false) {
+  const top = join(home, "clone");
+  const clone = nested ? join(top, "inner") : top;
   for (const folder of [...Object.values(MODS), "glass-layout/layouts", "glass-layout/themes"]) cpSync(join(repo, folder), join(clone, folder), { recursive: true });
   for (const file of ["install.sh", "merge-layout.jq"]) cpSync(join(repo, "glass-layout", file), join(clone, "glass-layout", file));
-  const git = (...args) => execFileSync("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { env: { PATH: "/usr/bin:/bin", HOME: home } });
+  const git = (...args) => execFileSync("git", ["-C", top, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { env: { PATH: "/usr/bin:/bin", HOME: home } });
   git("init", "-q");
   for (const version of [...versions, layout]) {
     writeFileSync(join(clone, "glass-layout/layouts/glass.json"), json(version));
@@ -201,7 +202,7 @@ test("a first install over a copy with no record keeps an added prop on a shippe
     assert.match(result.stdout, /Kept from your layout:\n  added sidebar-list: content\.props\.waiting_ignores_checks\n  added housekeeper\n/);
     assert.equal(backups(home).length, 1);
     assert.equal(readFileSync(join(home, "layouts", backups(home)[0]), "utf8"), before);
-    assert.ok(result.stdout.includes(`Your earlier layout is in ${join(home, "layouts", backups(home)[0])}. To undo, copy it back to ${live(home)}.`));
+    assert.ok(result.stdout.includes(`Your earlier layout is in ${join(home, "layouts", backups(home)[0])}. To undo, copy ${join(home, "layouts", backups(home)[0])} back to ${live(home)}, and delete ${join(home, "layouts/glass.json.shipped")}.`));
   });
 });
 
@@ -216,7 +217,7 @@ test("with a record of the installed version, a value the person changed stays a
     assert.equal(merged.options.pane_gaps.label, "Pane gaps");
     assert.equal(block(merged, "retired"), undefined);
     assert.match(result.stdout, /Kept from your layout:\n  changed layout: options\.pane_gaps\.default\n/);
-    assert.ok(!result.stdout.includes("took the shipped value"));
+    assert.ok(!result.stdout.includes("follow the shipped layout"));
   });
 });
 
@@ -252,7 +253,7 @@ test("with no record and no history, an added block stays and a changed value ta
     const result = installWith(home, noHistory(home));
     assert.equal(read(home).options.pane_gaps.label, "Pane gaps");
     assert.ok(block(read(home), "retired"));
-    assert.match(result.stdout, /took the shipped value:\n  layout: options\.pane_gaps\.label\n/);
+    assert.match(result.stdout, /follow the shipped layout\. If you had changed or removed one of them, do it again:\n  changed layout: options\.pane_gaps\.label\n/);
   });
 });
 
@@ -303,7 +304,7 @@ test("without jq a changed layout is left as it was with a message, and an uncha
   withHome((home) => {
     const bin = join(home, "bin");
     mkdirSync(bin);
-    for (const tool of ["sh", "dirname", "basename", "mkdir", "mktemp", "cmp", "rm", "cp", "mv", "date", "git"]) {
+    for (const tool of ["sh", "dirname", "basename", "mkdir", "mktemp", "cmp", "rm", "cp", "mv", "date", "git", "cat", "chmod", "grep"]) {
       symlinkSync(existsSync(join("/bin", tool)) ? join("/bin", tool) : join("/usr/bin", tool), join(bin, tool));
     }
     seed(home, personal(layout));
@@ -347,5 +348,187 @@ test("a symlinked layout file stops the run before anything is copied", () => {
     assert.match(result.stderr, /glass\.json is a symlink/);
     assert.ok(lstatSync(live(home)).isSymbolicLink());
     assert.equal(existsSync(join(home, "mods")), false);
+  });
+});
+
+const ids = (value, id) => block(value, id).children.map((c) => c.id);
+const order = (value, id, list) => {
+  const parent = block(value, id);
+  parent.children = list.map((name) => parent.children.find((c) => c.id === name));
+  return value;
+};
+
+test("a clone whose history holds only the shipped layout, or that sits inside another repository, takes the route with no base", () => {
+  for (const nested of [false, true]) {
+    withHome((home) => {
+      const at = withHistory(home, nested ? [older()] : [], nested);
+      seed(home, personal(older()));
+      const result = installWith(home, {}, "/usr/bin:/bin", at);
+      assert.equal(read(home).options.pane_gaps.label, "Pane gaps");
+      assert.match(result.stdout, /No record shows which layout you installed before/);
+      assert.match(result.stdout, /  changed layout: options\.pane_gaps\.label\n/);
+      assert.ok(!/Kept from your layout:\n(  .*\n)*  changed layout: options\.pane_gaps\.label/.test(result.stdout));
+    });
+  }
+});
+
+test("an untouched copy of an old version becomes the shipped layout when the next version differs from it only by a false value, in both directions", () => {
+  const resizable = (value) => {
+    block(value, "usage").resizable = false;
+    return value;
+  };
+  for (const [first, second] of [[resizable(older()), older()], [older(), resizable(older())]]) {
+    withHome((home) => {
+      const at = withHistory(home, [first, second]);
+      seed(home, first);
+      const result = installWith(home, {}, "/usr/bin:/bin", at);
+      assert.deepEqual(read(home), layout);
+      assert.ok(!result.stdout.includes("Kept from your layout"), result.stdout);
+    });
+  }
+});
+
+test("the person's order of a parent's blocks stays while the shipped order is unchanged, and otherwise the shipped order wins and the run names the parent", () => {
+  const shippedOrder = ids(layout, "helpers");
+  const reversed = [...shippedOrder].reverse();
+  withHome((home) => {
+    seed(home, order(structuredClone(layout), "helpers", reversed), layout);
+    const result = installWith(home, noHistory(home));
+    assert.deepEqual(ids(read(home), "helpers"), reversed);
+    assert.match(result.stdout, /Kept from your layout:\n  changed order of helpers: children\n/);
+  });
+  withHome((home) => {
+    const base = order(structuredClone(layout), "helpers", [shippedOrder.at(-1), ...shippedOrder.slice(0, -1)]);
+    seed(home, order(structuredClone(layout), "helpers", reversed), base);
+    const result = installWith(home, noHistory(home));
+    assert.deepEqual(ids(read(home), "helpers"), shippedOrder);
+    assert.match(result.stdout, /These take the shipped order of their blocks, because your order could not be kept:\n  helpers: children\n/);
+  });
+  withHome((home) => {
+    seed(home, order(structuredClone(layout), "helpers", reversed));
+    const result = installWith(home, noHistory(home));
+    assert.deepEqual(ids(read(home), "helpers"), shippedOrder);
+    assert.match(result.stdout, /take the shipped order[^\n]*\n  helpers: children\n/);
+  });
+});
+
+test("the backup and what was kept are named as soon as the new layout is in place, also when a later copy step fails", () => {
+  withHome((home) => {
+    seed(home, personal(older()), older());
+    mkdirSync(join(home, "themes"));
+    chmodSync(join(home, "themes"), 0o555);
+    try {
+      const result = installWith(home, noHistory(home));
+      assert.notEqual(result.status, 0);
+      assert.deepEqual(read(home), personal(layout));
+      assert.match(result.stdout, /Your earlier layout is in .*glass\.json\.pre-install-/);
+      assert.match(result.stdout, /Kept from your layout:\n  added sidebar-list/);
+    } finally {
+      chmodSync(join(home, "themes"), 0o755);
+    }
+  });
+});
+
+test("the undo the run names puts back the layout and its record, so the next install brings the shipped changes again", () => {
+  withHome((home) => {
+    seed(home, personal(older()), older());
+    const first = installWith(home, noHistory(home));
+    const merged = readFileSync(live(home), "utf8");
+    const [, layoutFrom, layoutTo, recordFrom, recordTo] = first.stdout.match(/To undo, copy (\S+) back to (\S+), and (\S+) back to (\S+)\.\n/);
+    cpSync(layoutFrom, layoutTo);
+    cpSync(recordFrom, recordTo);
+    assert.equal(readFileSync(live(home), "utf8"), json(personal(older())));
+    assert.deepEqual(JSON.parse(readFileSync(recordTo, "utf8")), older());
+    installWith(home, noHistory(home));
+    assert.equal(readFileSync(live(home), "utf8"), merged);
+  });
+  withHome((home) => {
+    const at = withHistory(home, [older()]);
+    seed(home, personal(older()));
+    const first = installWith(home, {}, "/usr/bin:/bin", at);
+    const merged = readFileSync(live(home), "utf8");
+    const [, layoutFrom, layoutTo, record] = first.stdout.match(/To undo, copy (\S+) back to (\S+), and delete (\S+)\.\n/);
+    cpSync(layoutFrom, layoutTo);
+    rmSync(record);
+    installWith(home, {}, "/usr/bin:/bin", at);
+    assert.equal(readFileSync(live(home), "utf8"), merged);
+    assert.deepEqual(read(home), personal(layout));
+  });
+});
+
+test("the layout keeps the mode of the earlier file, and a first install gives it 0644", () => {
+  withHome((home) => {
+    seed(home, personal(older()), older());
+    chmodSync(live(home), 0o640);
+    installWith(home, noHistory(home));
+    assert.equal(lstatSync(live(home)).mode & 0o777, 0o640);
+    assert.deepEqual(read(home), personal(layout));
+  });
+  withHome((home) => {
+    install(home);
+    assert.equal(lstatSync(live(home)).mode & 0o777, 0o644);
+  });
+});
+
+test("with no base, a shipped block the person had taken out comes back and the run names it", () => {
+  withHome((home) => {
+    const mine = structuredClone(layout);
+    block(mine, "helpers").children = block(mine, "helpers").children.filter((c) => c.id !== "copy-indicator");
+    seed(home, mine);
+    const result = installWith(home, noHistory(home));
+    assert.ok(block(read(home), "copy-indicator"));
+    assert.match(result.stdout, /do it again:\n  added copy-indicator\n/);
+  });
+});
+
+test("a symlinked record stops the run before anything is written", () => {
+  withHome((home) => {
+    seed(home, personal(layout));
+    writeFileSync(join(home, "elsewhere.json"), json(older()));
+    symlinkSync(join(home, "elsewhere.json"), join(home, "layouts/glass.json.shipped"));
+    const result = installWith(home, noHistory(home));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /glass\.json\.shipped is a symlink/);
+    assert.equal(readFileSync(join(home, "elsewhere.json"), "utf8"), json(older()));
+    assert.equal(readFileSync(live(home), "utf8"), json(personal(layout)));
+  });
+});
+
+test("a record that is not valid JSON takes the route without a record", () => {
+  withHome((home) => {
+    seed(home, personal(older()));
+    writeFileSync(join(home, "layouts/glass.json.shipped"), "{ broken");
+    const result = installWith(home, noHistory(home));
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /No record shows which layout you installed before/);
+    assert.ok(block(read(home), "housekeeper"));
+    assert.equal(readFileSync(join(home, "layouts/glass.json.shipped"), "utf8"), shippedText);
+  });
+});
+
+test("a record wins over the clone's history", () => {
+  withHome((home) => {
+    const at = withHistory(home, [older()]);
+    const base = structuredClone(layout);
+    base.options.pane_gaps.default = "8";
+    seed(home, personal(base), base);
+    installWith(home, {}, "/usr/bin:/bin", at);
+    assert.equal(read(home).options.pane_gaps.default, "off");
+    assert.ok(block(read(home), "housekeeper"));
+  });
+});
+
+test("a block the person took out while the shipped layout changed it is a conflict that changes nothing", () => {
+  withHome((home) => {
+    const base = structuredClone(layout);
+    block(base, "copy-indicator").size = { px: 7 };
+    const mine = structuredClone(base);
+    block(mine, "helpers").children = block(mine, "helpers").children.filter((c) => c.id !== "copy-indicator");
+    seed(home, mine, base);
+    const result = installWith(home, noHistory(home));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /cannot settle them:\n  copy-indicator\n/);
+    assert.equal(readFileSync(live(home), "utf8"), json(mine));
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "layouts/glass.json.shipped"), "utf8")), base);
   });
 });
