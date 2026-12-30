@@ -3120,19 +3120,17 @@ test("a pull request card on the main checkout shows the main checkout's dot, no
   assert.ok(!svgsIn(place).includes(BRANCH));
 });
 
-test("checks that pass, fail or run are drawn apart and named in the card's spoken label, and a pull request with no checks shows none", async () => {
-  const looks = [];
-  for (const rollup of [[run_("SUCCESS")], [run_("FAILURE")], [run_(null, "IN_PROGRESS")]]) {
+test("checks that pass, fail or run each draw their own solid icon and are named in the card's spoken label, and a pull request with no checks shows none", async () => {
+  for (const [rollup, icon, words] of [[[run_("SUCCESS")], "circle-check-solid", "checks passing"], [[run_("FAILURE")], "octagon-x-solid", "checks failing"], [[run_(null, "IN_PROGRESS")], "clock-solid", "checks running"]]) {
     prs.feature = [open(412, { statusCheckRollup: rollup })];
     const { view, tick } = await mount();
     await tick();
     await tick();
     draw(view);
-    looks.push([JSON.stringify(kids(globalThis.logs.get(`${CARD}-checks`))), globalThis.labels.get(`${CARD}-checks`)]);
-    assert.ok(globalThis.labels.get(CARD).includes(globalThis.labels.get(`${CARD}-checks`)));
+    assert.deepEqual(svgsIn(globalThis.logs.get(`${CARD}-checks`)), [`mods/glass-sidebar/${icon}.svg`], words);
+    assert.equal(globalThis.labels.get(`${CARD}-checks`), words);
+    assert.ok(globalThis.labels.get(CARD).includes(words), words);
   }
-  assert.equal(new Set(looks.map(([look]) => look)).size, 3);
-  assert.equal(new Set(looks.map(([, label]) => label)).size, 3);
   prs.feature = [open(412)];
   const { view, tick } = await mount();
   await tick();

@@ -166,13 +166,9 @@ export function openingMark(t, id, size) {
   return div().id(id).flex_none().accessibility_label(OPENING).child(svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(t.working).spin(900));
 }
 
-const CHECK = { passing: ["check", "ansi2", "checks passing"], failing: ["x", "ansi1", "checks failing"], running: ["clock", "working", "checks running"] };
-export const checksWords = checks => CHECK[checks]?.[2] ?? null;
-
-export function checksMark(t, checks, id) {
-  const [icon, color, words] = CHECK[checks];
-  return div().id(id).flex_none().accessibility_label(words).child(glyph(icon, 11).text_color(t[color]));
-}
+const CHECK = { passing: "checks passing", failing: "checks failing", running: "checks running" };
+export const checksWords = checks => CHECK[checks] ?? null;
+export const checksMark = (t, checks, id) => pullMark(t, checks, CHECK[checks], id);
 
 export const diffWords = pr => pr.additions === null || pr.deletions === null ? null : `${pr.additions} lines added, ${pr.deletions} removed`;
 const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -180,7 +176,7 @@ export const threadWords = pr => pr.threads == null ? null : pr.threads ? many(p
 export const stacked = pr => Boolean(pr.base && pr.trunk) && pr.base !== pr.trunk;
 export const stackWords = pr => stacked(pr) ? `stacked on ${pr.base}` : null;
 export const CONFLICTS = "has conflicts";
-const PULL_MARK = { stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
+const PULL_MARK = { passing: ["circle-check-solid", "ansi2"], failing: ["octagon-x-solid", "ansi1"], running: ["clock-solid", "working"], stacked: ["layers-solid", "dim"], conflicts: ["git-merge-conflict-solid", "blocked"], threads: ["message-square-warning-solid", "working"] };
 
 export function pullMark(t, kind, words, id) {
   const [icon, color] = PULL_MARK[kind];
