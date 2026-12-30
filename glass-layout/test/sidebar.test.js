@@ -14376,8 +14376,10 @@ test("a card's issue badge shows the cleaned issue title first in its hover card
 const fontFamilies = (bytes) => {
   const tables = bytes.readUInt16BE(4), at = Array.from({ length: tables }, (_, i) => 12 + 16 * i).find((o) => bytes.toString("latin1", o, o + 4) === "name");
   const table = bytes.readUInt32BE(at + 8), count = bytes.readUInt16BE(table + 2), strings = table + bytes.readUInt16BE(table + 4);
-  return Array.from({ length: count }, (_, i) => table + 6 + 12 * i).filter((r) => bytes.readUInt16BE(r) === 3 && bytes.readUInt16BE(r + 6) === 1)
-    .map((r) => Buffer.from(bytes.subarray(strings + bytes.readUInt16BE(r + 10), strings + bytes.readUInt16BE(r + 10) + bytes.readUInt16BE(r + 8))).swap16().toString("utf16le"));
+  return Array.from({ length: count }, (_, i) => table + 6 + 12 * i).filter((r) => [1, 16, 21].includes(bytes.readUInt16BE(r + 6))).map((r) => {
+    const text = Buffer.from(bytes.subarray(strings + bytes.readUInt16BE(r + 10), strings + bytes.readUInt16BE(r + 10) + bytes.readUInt16BE(r + 8)));
+    return bytes.readUInt16BE(r) === 1 ? text.toString("latin1") : text.swap16().toString("utf16le");
+  });
 };
 
 test("the issue title asks for a font family that a font in the sidebar's own fonts folder carries, never the plain Geist that every other text uses, and that folder ships the font's license", async () => {
