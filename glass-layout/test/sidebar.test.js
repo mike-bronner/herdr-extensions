@@ -13031,3 +13031,62 @@ test("a checked-out pull request by another author, listed only among the review
   assert.deepEqual(markIn(CARD, "conflicts"), [CONFLICTS_SVG]);
   assert.ok(globalThis.labels.get(CARD).includes("has conflicts"));
 });
+
+const holdExec = (held) => {
+  const real = globalThis.host.exec;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  globalThis.host.exec = async (command, args, options) => {
+    if (held(command, args)) await gate;
+    return real(command, args, options);
+  };
+  return async () => {
+    release();
+    for (let i = 0; i < 5; i++) await settle();
+    globalThis.host.exec = real;
+  };
+};
+const T1 = NOW + EVERY, T2 = NOW + EVERY + 1000;
+
+test("a branch read that answers no conflicts after a search landed a conflict while it waited takes its finish time and decides the card", async () => {
+  const { view, tick } = await mergeableRead({ branch: "MERGEABLE", search: "MERGEABLE" });
+  const release = holdExec((command, args) => command === "gh" && args[0] === "pr");
+  found.mine = [searched412({ mergeable: "CONFLICTING" })];
+  Date.now = () => T1;
+  await tick();
+  assert.deepEqual([store.get(SEARCH).mine[0].conflicts, store.get(SEARCH).mine[0].checked], [true, T1]);
+  Date.now = () => T2;
+  await release();
+  assert.deepEqual([store.get(PULLS)[FEATURE_PR].conflicts, store.get(PULLS)[FEATURE_PR].checked], [false, T2]);
+  draw(view);
+  assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], ["section-waiting", null]);
+});
+
+test("a search that answers no conflicts after a branch read landed a conflict while it waited takes its finish time and decides the card", async () => {
+  const { view, tick } = await mergeableRead({ branch: "MERGEABLE", search: "MERGEABLE" });
+  const release = holdExec((command, args) => command === "gh" && args[0] === "api" && args[3] === `query=${QUERY}`);
+  prs.feature = [waitingPull({ mergeable: "CONFLICTING" })];
+  Date.now = () => T1;
+  await tick();
+  assert.deepEqual([store.get(PULLS)[FEATURE_PR].conflicts, store.get(PULLS)[FEATURE_PR].checked], [true, T1]);
+  Date.now = () => T2;
+  await release();
+  assert.deepEqual([store.get(SEARCH).mine[0].conflicts, store.get(SEARCH).mine[0].checked], [false, T2]);
+  draw(view);
+  assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], ["section-waiting", null]);
+});
+
+test("a further page that answers no conflicts after the other route landed a conflict while it waited takes its finish time", async () => {
+  found.review = [node(7, { url: urlOf(7), mergeable: "MERGEABLE" })];
+  const search = new Search({ me: "mike", mine: [saved(7, { conflicts: false, checked: NOW, oid: "c0ffee" })], review: [] });
+  search.after.review = "0";
+  let rivals = [{ url: urlOf(7), oid: "c0ffee", conflicts: false, checked: NOW }];
+  const release = holdExec((command, args) => args[3] === `query=${PAGES.review}`);
+  const more = search.more("review", () => rivals);
+  await settle();
+  rivals = [{ url: urlOf(7), oid: "c0ffee", conflicts: true, checked: T1 }];
+  Date.now = () => T2;
+  await release();
+  assert.equal(await more, true);
+  assert.deepEqual(search.shown().review.map((pr) => [pr.conflicts, pr.checked]), [[false, T2]]);
+});

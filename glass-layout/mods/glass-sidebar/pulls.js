@@ -401,11 +401,11 @@ export class Pulls {
     if (this.last.size > LAST) this.last.delete(this.last.keys().next().value);
   }
 
-  async look({ key, machine, cwd, branch }, rivals = []) {
+  async look({ key, machine, cwd, branch }, rivals = () => []) {
     let found = null;
     try {
       const r = await exec("gh", ["pr", "list", "--state", "open", `--head=${branch}`, "--json", FIELDS], { cwd, on: machine, timeout: 20000 });
-      if (r.code === 0) found = { pr: keptConflicts(readPull(r.stdout, branch), this.last.get(key) ?? null, Date.now(), rivals) };
+      if (r.code === 0) found = { pr: keptConflicts(readPull(r.stdout, branch), this.last.get(key) ?? null, Date.now(), rivals()) };
     } catch {}
     if (found) this.remember(key, found.pr);
     this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found ? EVERY : RETRY });
@@ -454,10 +454,10 @@ export class Search {
     return { list, after, total: Math.max(total, list.length) };
   }
 
-  async more(kind, rivals = []) {
+  async more(kind, rivals = () => []) {
     let done = false;
     try {
-      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], this.carried(page.list, Date.now(), rivals));
+      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], this.carried(page.list, Date.now(), rivals()));
       this.found = { ...this.found, [kind]: list, total: { ...this.found.total, [kind]: Math.max(page.total, list.length) }, done: { ...this.found.done, [kind]: page.after === null } };
       this.after[kind] = page.after;
       this.size[kind] = Math.max(this.size[kind], list.length);
@@ -477,7 +477,7 @@ export class Search {
     return true;
   }
 
-  async look(rivals = []) {
+  async look(rivals = () => []) {
     let found = null;
     try {
       const { after, ...read } = readSearch(await graphql(["-f", `query=${QUERY}`]));
@@ -489,7 +489,7 @@ export class Search {
       this.after = after;
       found = read;
     } catch {}
-    if (found) this.found = { ...found, ...Object.fromEntries(KINDS.map(kind => [kind, this.carried(found[kind], Date.now(), rivals)])) };
+    if (found) this.found = { ...found, ...Object.fromEntries(KINDS.map(kind => [kind, this.carried(found[kind], Date.now(), rivals())])) };
     this.wait = found ? EVERY : RETRY;
     this.at = Date.now();
     this.pending = false;
