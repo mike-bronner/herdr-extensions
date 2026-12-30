@@ -5,10 +5,15 @@ import { repoOf } from "./pulls.js";
 export const MERGES = "glass-sidebar.merges";
 export const NAMED = 3;
 export const MERGE = [
+  "unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_ATTR_SOURCE GIT_NAMESPACE GIT_REPLACE_REF_BASE",
   "objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 125",
-  "dir=$(mktemp -d) || exit 125",
+  "format=$(git rev-parse --show-object-format) || exit 125",
+  `dir=$(mktemp -d "\${TMPDIR:-/tmp}/glass-merge.XXXXXXXX") || exit 125`,
   `trap 'rm -rf "$dir"' EXIT`,
-  `GIT_OBJECT_DIRECTORY="$dir" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" git merge-tree --write-tree --name-only -z --no-messages "$1" "$2"`,
+  "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1",
+  `git init -q --bare --template= --object-format="$format" "$dir/repo" || exit 125`,
+  `printf '%s\\n' "$objects" > "$dir/repo/objects/info/alternates" || exit 125`,
+  `GIT_DIR="$dir/repo" git merge-tree --write-tree --name-only -z --no-messages "$1" "$2"`,
 ].join("\n");
 
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -27,7 +32,6 @@ export function readMerge(r) {
 const merged = (path, base, head) => exec("sh", ["-c", MERGE, "sh", base, head], { cwd: path, on: null, timeout: QUICK }).then(readMerge, () => null);
 
 async function localBase(path, repo, base) {
-  if (!SAFE_BRANCH.test(base)) return null;
   const listed = await exec("git", ["remote", "-v"], { cwd: path, on: null, timeout: QUICK });
   if (listed.code !== 0) return null;
   const names = [...new Set(fetchRemotes(listed.stdout).filter(r => r.repo === repo && SAFE_BRANCH.test(r.name)).map(r => r.name))].sort((a, b) => (b === "origin") - (a === "origin"));
@@ -40,11 +44,14 @@ async function localBase(path, repo, base) {
 }
 
 export async function conflicted(pr, clones) {
-  const repo = repoOf(pr.url)?.toLowerCase();
   for (const { path } of clones) {
     const exact = await merged(path, pr.baseOid, pr.oid);
     if (exact) return exact.total ? { ...exact, exact: true } : null;
-    const older = repo ? await localBase(path, repo, pr.base).catch(() => null) : null;
+  }
+  const repo = repoOf(pr.url)?.toLowerCase();
+  if (!repo || !SAFE_BRANCH.test(pr.base)) return null;
+  for (const { path } of clones) {
+    const older = await localBase(path, repo, pr.base).catch(() => null);
     const local = older && older !== pr.baseOid ? await merged(path, older, pr.oid) : null;
     if (local) return local.total ? { ...local, exact: false } : null;
   }

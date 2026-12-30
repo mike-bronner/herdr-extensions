@@ -1,8 +1,8 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { execFile, execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13494,6 +13494,102 @@ test("a trial merge, run for real by git on a scratch repo, counts and names the
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a trial merge makes its folder in TMPDIR, so it gives no count when TMPDIR cannot take one, and leaves nothing there after a run", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), temp = join(root, "tmp");
+  execFileSync("mkdir", [temp]);
+  try {
+    const repo = scratchRepo(root), pr = conflicting({ oid: repo.head, baseOid: repo.base }), clones = [{ path: repo.dir, name: "web" }];
+    globalThis.host.scan = globalThis.host.exec = realRun({ TMPDIR: temp });
+    chmodSync(temp, 0o500);
+    if (process.getuid?.() === 0) t.skip("root can write in a folder without write permission");
+    else assert.equal(await conflicted(pr, clones), null);
+    chmodSync(temp, 0o700);
+    assert.deepEqual(await conflicted(pr, clones), { total: 3, files: ["--help", "a.js", "b c.js"], exact: true });
+    assert.deepEqual(readdirSync(temp), []);
+  } finally {
+    chmodSync(temp, 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a trial merge runs no merge driver that the clone's or the global git configuration names, while the same merge run in the clone runs both", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), home = join(root, "home"), clone = join(root, "clone-ran"), global = join(root, "global-ran");
+  execFileSync("mkdir", [home]);
+  try {
+    const repo = scratchRepo(root), git = (...args) => execFileSync("git", args, { cwd: repo.dir, stdio: "pipe", env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(home, ".gitconfig") } }).toString();
+    git("config", "merge.cloned.driver", `touch '${clone}'; exit 1`);
+    writeFileSync(join(repo.dir, ".git/info/attributes"), "*.js merge=cloned\n");
+    writeFileSync(join(home, ".gitconfig"), `[merge "global"]\n\tdriver = touch '${global}'; exit 1\n[core]\n\tattributesFile = ${join(home, "attributes")}\n`);
+    writeFileSync(join(home, "attributes"), "--help merge=global\n");
+    const before = repo.state();
+    globalThis.host.scan = globalThis.host.exec = realRun({ HOME: home, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), XDG_CONFIG_HOME: home });
+    assert.deepEqual(await conflicted(conflicting({ oid: repo.head, baseOid: repo.base }), [{ path: repo.dir, name: "web" }]), { total: 3, files: ["--help", "a.js", "b c.js"], exact: true });
+    assert.deepEqual([existsSync(clone), existsSync(global)], [false, false]);
+    assert.equal(repo.state(), before);
+    assert.equal(spawnSync("git", ["merge-tree", "--write-tree", "--name-only", repo.base, repo.head], { cwd: repo.dir, env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(home, ".gitconfig") } }).status, 1);
+    assert.deepEqual([existsSync(clone), existsSync(global)], [true, true]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a trial merge in a partial clone that lacks the files fetches nothing and gives no count, though the clone could fetch them", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), server = join(root, "server.git"), partial = join(root, "partial");
+  try {
+    const repo = scratchRepo(root), git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "pipe", env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } }).toString().trim();
+    execFileSync("git", ["clone", "-q", "--bare", repo.dir, server]);
+    git(server, "config", "uploadpack.allowFilter", "true");
+    execFileSync("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${server}`, partial]);
+    git(partial, "remote", "add", "github", "git@github.com:acme/web.git");
+    git(partial, "update-ref", "refs/remotes/github/main", repo.older);
+    const blob = git(partial, "rev-parse", `${repo.head}:a.js`), packs = () => readdirSync(join(partial, ".git/objects/pack")).sort().join(" "), objects = [git(partial, "count-objects", "-v"), packs()];
+    assert.throws(() => git(partial, "cat-file", "-e", blob));
+    globalThis.host.scan = globalThis.host.exec = realRun({});
+    assert.equal(await conflicted(conflicting({ oid: repo.head, baseOid: repo.base }), [{ path: partial, name: "web" }]), null);
+    assert.equal(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID }), [{ path: partial, name: "web" }]), null);
+    assert.deepEqual([git(partial, "count-objects", "-v"), packs()], objects);
+    assert.throws(() => git(partial, "cat-file", "-e", blob));
+    execFileSync("git", ["cat-file", "-p", blob], { cwd: partial, stdio: "pipe" });
+    assert.equal(git(partial, "cat-file", "-t", blob), "blob");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a clone that holds both commits answers before any clone's older copy of the base branch, also when that older copy merges cleanly", async () => {
+  const OLDER = "/Users/m/older", BOTH = "/Users/m/both", runs = [];
+  const remotes = { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\norigin\tgit@github.com:acme/web.git (push)\n", stderr: "" };
+  const missing = { code: 1, stdout: "", stderr: "not something we can merge" }, clean = { code: 0, stdout: `${"d".repeat(40)}\0`, stderr: "" };
+  const look = async (olderAnswer, bothAnswer) => {
+    runs.length = 0;
+    globalThis.host.exec = async (command, args, { cwd }) => (runs.push([args[0], cwd]), args[0] === "remote" ? remotes : { code: 0, stdout: `${LOCAL_OID} commit refs/remotes/origin/main\n`, stderr: "" });
+    globalThis.host.scan = async (command, args, { cwd }) => (runs.push([args.slice(3).join(" "), cwd]), cwd === BOTH ? bothAnswer(args[3]) : args[3] === LOCAL_OID ? olderAnswer : missing);
+    return conflicted(conflicting(), [{ path: OLDER, name: "web" }, { path: BOTH, name: "web" }]);
+  };
+  for (const olderAnswer of [clean, treeOut("old.js")]) {
+    assert.deepEqual(await look(olderAnswer, () => treeOut("a.js", "b.js")), { total: 2, files: ["a.js", "b.js"], exact: true });
+    assert.deepEqual(runs, [[`${BASE_OID} ${HEAD_OID}`, OLDER], [`${BASE_OID} ${HEAD_OID}`, BOTH]]);
+    assert.equal(await look(olderAnswer, () => clean), null);
+  }
+  assert.deepEqual(await look(treeOut("old.js"), (base) => base === BASE_OID ? missing : treeOut("x.js")), { total: 1, files: ["old.js"], exact: false });
+  assert.deepEqual(runs.map(([what, cwd]) => [what.split(" ")[0], cwd]), [[BASE_OID, OLDER], [BASE_OID, BOTH], ["remote", OLDER], ["for-each-ref", OLDER], [LOCAL_OID, OLDER]]);
+  assert.equal(await look(clean, () => missing), null);
+});
+
+test("a base branch name git could read as an option or a pattern starts no git command that carries it", async () => {
+  const calls = [];
+  globalThis.host.exec = async (command, args) => (calls.push(args), { code: 0, stdout: "origin\tgit@github.com:acme/web.git (fetch)\n", stderr: "" });
+  globalThis.host.scan = async (command, args) => (calls.push(args.slice(2)), { code: 1, stdout: "", stderr: "not something we can merge" });
+  for (const base of ["-x", "--upload-pack=touch", "a b", "main~1", "x:y", "a*", "a?", "a[b", "a\\b", "a^", "a\nb"]) {
+    calls.length = 0;
+    assert.equal(await conflicted(conflicting({ base }), [{ path: WEB, name: "web" }]), null, base);
+    assert.deepEqual(calls, [["sh", BASE_OID, HEAD_OID]], base);
+  }
+  calls.length = 0;
+  await conflicted(conflicting({ base: "main" }), [{ path: WEB, name: "web" }]);
+  assert.ok(calls.some((args) => args.includes("refs/remotes/origin/main")), JSON.stringify(calls));
 });
 
 test("a conflicting card with a clone works out its files once in the open sidebar and shows the count in its conflicts tooltip in the open list and the hover overlay, while its spoken label and place stay as GitHub's conflict state left them", async () => {
