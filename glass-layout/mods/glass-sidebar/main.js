@@ -266,7 +266,7 @@ export default class GlassSidebar extends View {
     };
     if (!wanted.length) publish();
     for (const head of wanted) cx.spawn(async () => {
-      await this.pulls.look(head);
+      await this.pulls.look(head, () => [...this.search.shown().mine, ...this.search.shown().review]);
       publish();
     });
     const shareSearch = () => {
@@ -285,13 +285,13 @@ export default class GlassSidebar extends View {
     const loading = KINDS.find(kind => moreOf(shared(MORE))[kind] === "loading" && this.search.after[kind] !== undefined);
     if (loading && this.search.after[loading] === null) settleMore([loading], () => null);
     else if (loading && this.search.take()) cx.spawn(async () => {
-      const done = await this.search.more(loading);
+      const done = await this.search.more(loading, () => Object.values(this.pulls.shown()));
       shareSearch();
       if (done) this.details.at = null;
       settleMore([loading], () => done ? null : "failed");
     });
     if (this.search.due(Date.now())) cx.spawn(async () => {
-      const done = await this.search.look();
+      const done = await this.search.look(() => Object.values(this.pulls.shown()));
       shareSearch();
       if (done) settleMore(KINDS, state => state === "failed" ? null : state);
       else settleMore(KINDS.filter(kind => this.search.after[kind] === undefined), state => state === "loading" ? "failed" : state);

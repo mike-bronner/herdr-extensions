@@ -267,8 +267,10 @@ const merged = (list, more) => {
 
 const answered = pr => typeof pr?.conflicts === "boolean" && Number.isFinite(pr.checked);
 const sameHead = (a, b) => Boolean(a && b) && Boolean(named(a.oid)) && a.oid === b.oid && a.url === b.url;
-export const keptConflicts = (pr, before, now) => !pr ? pr
-  : typeof pr.conflicts === "boolean" ? { ...pr, checked: now }
+const kept = (pr, before) => answered(before) && sameHead(pr, before);
+const disputed = (pr, before, rivals) => rivals.some(o => answered(o) && sameHead(pr, o) && o.conflicts !== pr.conflicts && o.checked >= before.checked);
+export const keptConflicts = (pr, before, now, rivals = []) => !pr ? pr
+  : typeof pr.conflicts === "boolean" ? { ...pr, checked: kept(pr, before) && before.conflicts === pr.conflicts && !disputed(pr, before, rivals) ? before.checked : now }
   : answered(before) && sameHead(pr, before) ? { ...pr, conflicts: before.conflicts, checked: before.checked } : pr;
 export const withConflicts = (pr, others) => {
   const best = [pr, ...others].filter(o => answered(o) && sameHead(pr, o)).reduce((a, b) => !a || b.checked > a.checked || (b.checked === a.checked && b.conflicts) ? b : a, null);
@@ -376,9 +378,11 @@ export const withFacts = (pr, facts) => {
   return { ...pr, reviewers, quorum: facts.quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
 };
 
+export const LAST = 200;
+
 export class Pulls {
   constructor(saved = null) {
-    this.saved = saved;
+    this.last = new Map(Object.entries(saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}).map(([key, pr]) => [key, cleanPull(pr)]).filter(([, pr]) => answered(pr)).slice(-LAST));
     this.known = new Map();
     this.pending = new Set();
   }
@@ -390,12 +394,20 @@ export class Pulls {
     return due.map(([key, head]) => ({ key, ...head }));
   }
 
-  async look({ key, machine, cwd, branch }) {
+  remember(key, pr) {
+    if (!answered(pr)) return;
+    this.last.delete(key);
+    this.last.set(key, pr);
+    if (this.last.size > LAST) this.last.delete(this.last.keys().next().value);
+  }
+
+  async look({ key, machine, cwd, branch }, rivals = () => []) {
     let found = null;
     try {
       const r = await exec("gh", ["pr", "list", "--state", "open", `--head=${branch}`, "--json", FIELDS], { cwd, on: machine, timeout: 20000 });
-      if (r.code === 0) found = { pr: keptConflicts(readPull(r.stdout, branch), this.known.get(key)?.pr ?? cleanPull(this.saved?.[key]), Date.now()) };
+      if (r.code === 0) found = { pr: keptConflicts(readPull(r.stdout, branch), this.last.get(key) ?? null, Date.now(), rivals()) };
     } catch {}
+    if (found) this.remember(key, found.pr);
     this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found ? EVERY : RETRY });
     this.pending.delete(key);
   }
@@ -442,10 +454,10 @@ export class Search {
     return { list, after, total: Math.max(total, list.length) };
   }
 
-  async more(kind) {
+  async more(kind, rivals = () => []) {
     let done = false;
     try {
-      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], this.carried(page.list, Date.now()));
+      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], this.carried(page.list, Date.now(), rivals()));
       this.found = { ...this.found, [kind]: list, total: { ...this.found.total, [kind]: Math.max(page.total, list.length) }, done: { ...this.found.done, [kind]: page.after === null } };
       this.after[kind] = page.after;
       this.size[kind] = Math.max(this.size[kind], list.length);
@@ -465,7 +477,7 @@ export class Search {
     return true;
   }
 
-  async look() {
+  async look(rivals = () => []) {
     let found = null;
     try {
       const { after, ...read } = readSearch(await graphql(["-f", `query=${QUERY}`]));
@@ -477,16 +489,16 @@ export class Search {
       this.after = after;
       found = read;
     } catch {}
-    if (found) this.found = { ...found, ...Object.fromEntries(KINDS.map(kind => [kind, this.carried(found[kind], Date.now())])) };
+    if (found) this.found = { ...found, ...Object.fromEntries(KINDS.map(kind => [kind, this.carried(found[kind], Date.now(), rivals())])) };
     this.wait = found ? EVERY : RETRY;
     this.at = Date.now();
     this.pending = false;
     return Boolean(found);
   }
 
-  carried(list, now) {
+  carried(list, now, rivals) {
     const before = new Map(KINDS.flatMap(kind => Array.isArray(this.found?.[kind]) ? this.found[kind] : []).map(pr => [pr.url, pr]));
-    return list.map(pr => keptConflicts(pr, before.get(pr.url), now));
+    return list.map(pr => keptConflicts(pr, before.get(pr.url), now, rivals));
   }
 
   shown() {
