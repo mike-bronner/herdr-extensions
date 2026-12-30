@@ -115,7 +115,7 @@ export function worktreeRoot(text, home) {
 }
 
 const SAFE_PART = /^(?!\.\.?$)[^/\0]+$/;
-const SAFE_BRANCH = /^(?!-)[^\0-\x20\x7f~^:?*[\\]+$/;
+export const SAFE_BRANCH = /^(?!-)[^\0-\x20\x7f~^:?*[\\]+$/;
 
 export function worktreePath(root, name, branch) {
   const leaf = slug(branch);
@@ -161,7 +161,7 @@ export function addressOf(url, repo) {
   return parts && HOLDER.test(repo ?? "") ? `${unsigned(parts[1])}${parts[2] ?? ""}${repo}.git` : null;
 }
 
-const fetchRemotes = text => text.split("\n").filter(line => line.split(/\s+/)[2] === "(fetch)").map(line => ({ ...remoteNamed(line), url: line.split(/\s+/)[1] }))
+export const fetchRemotes = text => text.split("\n").filter(line => line.split(/\s+/)[2] === "(fetch)").map(line => ({ ...remoteNamed(line), url: line.split(/\s+/)[1] }))
   .filter(r => r.name && r.repo && !r.name.startsWith("-"));
 
 export const openPull = (pull, options) => opening(pull, options).then(

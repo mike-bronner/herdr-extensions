@@ -198,7 +198,7 @@ const SHOWN = 3;
 export const OPEN_TIP = "Click to open in the browser";
 export const upper = text => text && `${text[0].toUpperCase()}${text.slice(1)}`;
 const tip = lines => lines.filter(Boolean).map(line => plain(line, 120)).join("\n");
-const listed =names => [names.slice(0, SHOWN).map(name => plain(name, 40)).join(", "), names.length > SHOWN ? `and ${names.length - SHOWN} more` : null].filter(Boolean).join(" ");
+const listed = (names, total = names.length) => [names.slice(0, SHOWN).map(name => plain(name, 40)).join(", "), total > SHOWN ? `and ${total - SHOWN} more` : null].filter(Boolean).join(" ");
 
 export function checksTip(pr, shown) {
   if (shown === "passing") return "All checks passed";
@@ -213,7 +213,9 @@ export function checksTip(pr, shown) {
 
 const parentIn = pr => pr.parent && pr.parent.branch === pr.base ? pr.parent : null;
 export const stackTip = pr => tip([parentIn(pr) ? `Stacked on #${pr.parent.number}: ${plain(pr.parent.title, 80)}` : upper(stackWords(pr)), `Merges into ${pr.base}, not ${pr.trunk}`]);
-export const conflictsTip = pr => tip([pr.base ? `Merge conflicts with ${pr.base}` : "Merge conflicts", "Resolve them before it can merge"]);
+const conflictWords = ({ total, exact }, base) => `${many(total, "file")} ${total === 1 ? "conflicts" : "conflict"}${exact ? "" : ` with the local copy of ${base}, which may be out of date`}`;
+export const conflictsTip = (pr, merge = null) => tip([pr.base ? `Merge conflicts with ${pr.base}` : "Merge conflicts",
+  merge ? conflictWords(merge, pr.base) : null, merge ? listed(merge.files, merge.total) : null, "Resolve them before it can merge"]);
 const startedIn = pr => pr.startedBy && pr.startedBy.people.reduce((sum, p) => sum + p.count, pr.startedBy.unknown) === pr.threads ? pr.startedBy : null;
 function startedWords({ people, unknown }) {
   const rest = people.length - SHOWN;

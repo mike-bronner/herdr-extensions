@@ -7,6 +7,7 @@ import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
+import { MERGES, Merges, mergeFor, mergesOf } from "./merges.js";
 import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
 
 const PARTS = ["top", "list", "peek", "ask", "clones"];
@@ -153,10 +154,11 @@ export default class GlassSidebar extends View {
     this.details = new Details();
     this.avatars = new Avatars(shared(AVATARS));
     this.clones = new Clones(shared(CLONES));
+    this.merges = new Merges(shared(MERGES));
     this.working = new Set();
     this.choice = 0;
     this.answered = false;
-    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf), picked: new Kept(saved => ({ ready: Array.isArray(saved), all: listed(saved, home()) })) };
+    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf), merges: new Kept(mergesOf), picked: new Kept(saved => ({ ready: Array.isArray(saved), all: listed(saved, home()) })) };
     this.matches = new Matches();
     this.dressed = 0;
     this.gathered = 0;
@@ -302,6 +304,11 @@ export default class GlassSidebar extends View {
       await this.clones.look(home());
       const found = this.clones.shown();
       if (this.clones.scanned && JSON.stringify(found) !== JSON.stringify(shared(CLONES))) save(CLONES, found);
+    });
+    for (const job of this.merges.due(this.data().data.feed)) cx.spawn(async () => {
+      await this.merges.look(job);
+      const shown = this.merges.shown();
+      if (JSON.stringify(shown) !== JSON.stringify(shared(MERGES) ?? {})) save(MERGES, shown);
     });
   }
 
@@ -781,7 +788,7 @@ export default class GlassSidebar extends View {
       .child(this.link(prPill(t, pr, `${id}-pr`, card.extra.length).tooltip(prTip(pr, card.extra)), pr.url))
       .when(Boolean(checks), el => el.child(checks))
       .when(stacked(pr), el => el.child(pullMark(t, "stacked", stackWords(pr), `${id}-stacked`, stackTip(pr))))
-      .when(pr.conflicts === true, el => el.child(pullMark(t, "conflicts", CONFLICTS, `${id}-conflicts`, conflictsTip(pr))))
+      .when(pr.conflicts === true, el => el.child(pullMark(t, "conflicts", CONFLICTS, `${id}-conflicts`, conflictsTip(pr, card.merge))))
       .when(pr.threads > 0, el => el.child(pullMark(t, "threads", threadWords(pr), `${id}-threads`, threadsTip(pr))))
       .child(div().flex_1())
       .when(Boolean(faces), el => el.child(faces));
@@ -993,7 +1000,7 @@ export default class GlassSidebar extends View {
     const all = spaces(), ps = livePanes();
     const { colors, changed } = spaceColors(all);
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
-    const { prOf, away, clones, stamps } = this.saved(), live = machines(), crew = agents(), ignoring = ignoresIn(layout());
+    const { prOf, away, clones, merges, stamps } = this.saved(), live = machines(), crew = agents(), ignoring = ignoresIn(layout());
     const sig = JSON.stringify([all, ps, crew, live, this.git.version, this.trees.version, stamps, ignoring]);
     if (this.feedFor?.sig !== sig) {
       const where = places(all, ps);
@@ -1003,6 +1010,7 @@ export default class GlassSidebar extends View {
       for (const card of data.feed) {
         if (card.url) card.clones = this.matches.of(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);
         card.opening = holds(card, opening) && !asking(opening[card.pr.url]);
+        card.merge = mergeFor(merges, card.pr);
       }
       this.gathered++;
       this.feedFor = { sig, data, where, many: live.filter(m => m.layout !== "unavailable").length > 1 };
@@ -1048,7 +1056,7 @@ export default class GlassSidebar extends View {
       if (!by.has(key)) by.set(key, this.dress(withConflicts(pullOf(pulls.raw, repo, branch), [...search.mine, ...search.review]), looks, true));
       return by.get(key);
     };
-    return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(at(CLONES), () => shared(CLONES)), stamps: [AVATARS, DETAILS, PULLS, SEARCH, CLONES, OPENING].map(at) };
+    return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(at(CLONES), () => shared(CLONES)), merges: this.kept.merges.of(at(MERGES), () => shared(MERGES)), stamps: [AVATARS, DETAILS, PULLS, SEARCH, CLONES, OPENING, MERGES].map(at) };
   }
 
   dress(pr, { faces, details }, branch) {

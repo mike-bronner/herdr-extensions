@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12121,7 +12121,7 @@ test("Mike's checked-out pull request shaped like #22626 sits under Waiting on o
   assert.equal(card().pr.review, null);
   assert.notEqual(card().reason, "ready");
   assert.deepEqual([searches.length, lookups.length], [1, 1]);
-  assert.match(lookups[0][0][3], /\bbaseRef \{ branchProtectionRule \{/);
+  assert.match(lookups[0][0][3], /\bbaseRef \{ target \{ oid \} branchProtectionRule \{/);
   let at = NOW;
   const again = async () => {
     at += EVERY;
@@ -12250,11 +12250,11 @@ test("a further page that gh exits 1 on, whose only errors touch the approval re
 
 test("the search, a further page and the details query ask for the base branch's approval and check requirements and who can push in the queries they already make", () => {
   for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
-    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \}/);
+    assert.match(query, /\bbaseRef \{ target \{ oid \} branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \}/);
     assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
   }
-  assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{ branchProtectionRule/g).length, 2);
+  assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{ target \{ oid \} branchProtectionRule/g).length, 2);
   assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\brepository \{ defaultBranchRef \{/g).length, 2);
 });
 
@@ -13339,4 +13339,195 @@ test("a further page that answers no conflicts after the other route landed a co
   await release();
   assert.equal(await more, true);
   assert.deepEqual(search.shown().review.map((pr) => [pr.conflicts, pr.checked]), [[false, T2]]);
+});
+
+const { MERGE, MERGES, Merges, conflicted, mergeFor, mergesOf, readMerge, triable } = await import("../mods/glass-sidebar/merges.js");
+const { conflictsTip } = await import("../mods/glass-sidebar/look.js");
+const HEAD_OID = "a".repeat(40), BASE_OID = "b".repeat(40), LOCAL_OID = "c".repeat(40);
+const conflicting = (extra = {}) => ({ url: urlOf(7), conflicts: true, oid: HEAD_OID, baseOid: BASE_OID, base: "main", ...extra });
+const treeOut = (...files) => ({ code: 1, stdout: `${"d".repeat(40)}\0${files.map((f) => `${f}\0`).join("")}`, stderr: "" });
+
+test("the conflicts tooltip gives how many files conflict and names the first three with how many more, says when the count comes from a local copy of the base that may be out of date, and cleans and cuts each path", () => {
+  const pr = { base: "main" };
+  assert.equal(conflictsTip(pr), "Merge conflicts with main\nResolve them before it can merge");
+  assert.equal(conflictsTip(pr, { total: 1, files: ["app.js"], exact: true }), "Merge conflicts with main\n1 file conflicts\napp.js\nResolve them before it can merge");
+  assert.equal(conflictsTip(pr, { total: 5, files: ["a.js", "b.js", "c.js"], exact: true }), "Merge conflicts with main\n5 files conflict\na.js, b.js, c.js and 2 more\nResolve them before it can merge");
+  assert.equal(conflictsTip(pr, { total: 2, files: ["a.js", "b.js"], exact: false }), "Merge conflicts with main\n2 files conflict with the local copy of main, which may be out of date\na.js, b.js\nResolve them before it can merge");
+  const lines = conflictsTip(pr, { total: 1, files: [`src/\u202eevil\nInjected/${"n".repeat(300)}`], exact: true }).split("\n");
+  assert.equal(lines.length, 4);
+  assert.ok(lines[2].startsWith("src/evil Injected/nnn") && lines[2].endsWith("…") && [...lines[2]].length <= 40 && !lines[2].includes("\u202e"), lines[2]);
+});
+
+test("a trial merge's answer gives the conflicting files once each, a clean merge gives no count, and a missing commit, an error, an old git or output without a tree reads as unknown", () => {
+  assert.deepEqual(readMerge(treeOut("a.js", "b c.js", "a.js")), { total: 2, files: ["a.js", "b c.js"] });
+  assert.deepEqual(readMerge(treeOut("1", "2", "3", "4", "5")), { total: 5, files: ["1", "2", "3"] });
+  assert.deepEqual(readMerge({ code: 0, stdout: `${"d".repeat(40)}\0`, stderr: "" }), { total: 0 });
+  for (const r of [{ code: 1, stdout: "", stderr: `merge-tree: ${HEAD_OID} - not something we can merge` }, { code: 129, stdout: "", stderr: "usage: git merge-tree" }, { code: 128, stdout: "", stderr: "fatal" },
+    { code: 125, stdout: "", stderr: "" }, treeOut(), { code: 1, stdout: "not a tree\0a.js\0", stderr: "" }, null]) assert.equal(readMerge(r), null, JSON.stringify(r));
+});
+
+test("only a pull request that GitHub says conflicts, with a full head and base commit, a base branch and an address, is worked out", () => {
+  assert.ok(triable(conflicting()));
+  for (const extra of [{ conflicts: false }, { conflicts: null }, { oid: "c0ffee" }, { oid: null }, { baseOid: undefined }, { baseOid: `-${"b".repeat(39)}` }, { base: null }, { url: null }]) assert.ok(!triable(conflicting(extra)), JSON.stringify(extra));
+  assert.ok(triable(conflicting({ oid: "e".repeat(64), baseOid: "f".repeat(64) })));
+});
+
+test("the search and the details query keep the base branch's current commit, not the one the pull request last recorded, a saved copy and a checked-out pull request keep it, and one that is not a full commit id is left out", () => {
+  const tip = (oid) => ({ baseRef: { target: { oid } } });
+  const read = readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { baseRefOid: LOCAL_OID, ...tip(BASE_OID) })] } }));
+  assert.equal(read.mine[0].baseOid, BASE_OID);
+  assert.equal(searchOf(read).mine[0].baseOid, BASE_OID);
+  for (const bad of ["c0ffee", "", null, 7, `--${"b".repeat(38)}`]) assert.ok(!Object.hasOwn(readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, tip(bad))] } })).mine[0], "baseOid"), String(bad));
+  const pr = readPull(JSON.stringify([open(7, { baseRefOid: LOCAL_OID })]), "feature");
+  assert.ok(!Object.hasOwn(pr, "baseOid"));
+  assert.equal(pullOf({ [FEATURE_PR]: { ...pr, baseOid: BASE_OID } }, SHOP, "feature").baseOid, BASE_OID);
+  assert.ok(!Object.hasOwn(pullOf({ [FEATURE_PR]: { ...pr, baseOid: "--exec" } }, SHOP, "feature"), "baseOid"));
+  const details = (extra, errors) => readDetails(JSON.stringify({ data: { p0: { ...trunked(detail([], 0)), ...extra } }, ...(errors && { errors }) }), [pr])[pr.url];
+  const seen = details(tip(BASE_OID));
+  assert.equal(seen.facts.baseOid, BASE_OID);
+  assert.equal(detailOf({ [pr.url]: seen }, pr.url).facts.baseOid, BASE_OID);
+  assert.equal(withFacts(pr, detailOf({ [pr.url]: seen }, pr.url).facts).baseOid, BASE_OID);
+  assert.ok(!Object.hasOwn(withFacts(pr, { ...seen.facts, oid: "e".repeat(40) }), "baseOid"));
+  assert.ok(!Object.hasOwn(details(tip(BASE_OID), [{ path: ["p0", "baseRef", "rules"], message: "denied" }]).facts, "baseOid"));
+  assert.ok(!Object.hasOwn(detailOf({ [pr.url]: { ...seen, facts: { ...seen.facts, baseOid: "-x" } } }, pr.url).facts, "baseOid"));
+});
+
+test("a saved trial merge counts only for the same head and base commits, and a saved entry that cannot be read is dropped", () => {
+  const found = { head: HEAD_OID, base: BASE_OID, total: 4, files: ["a", "b", "c"], exact: true };
+  const merges = mergesOf({ [urlOf(7)]: found, [urlOf(8)]: { head: HEAD_OID, base: BASE_OID, total: null }, [urlOf(9)]: { head: "x", base: BASE_OID, total: 1 }, [urlOf(10)]: { ...found, files: "a" } });
+  assert.deepEqual(Object.keys(merges), [urlOf(7), urlOf(8), urlOf(10)]);
+  assert.deepEqual(merges[urlOf(10)], { head: HEAD_OID, base: BASE_OID, total: null });
+  assert.deepEqual(mergeFor(merges, conflicting()), found);
+  for (const extra of [{ oid: "e".repeat(40) }, { baseOid: "e".repeat(40) }, { url: urlOf(8) }, { url: urlOf(11) }]) assert.equal(mergeFor(merges, conflicting(extra)), null, JSON.stringify(extra));
+  for (const bad of [null, [], "x"]) assert.deepEqual(mergesOf(bad), {});
+});
+
+test("a trial merge starts only for a conflicting pull request with a clone, once per head and base commit, and again when either changes", async () => {
+  const runs = [], real = globalThis.host.scan;
+  globalThis.host.scan = async (command, args, options) => args[1] === MERGE ? (runs.push([args.slice(3), options]), treeOut("a.js")) : real(command, args, options);
+  const merges = new Merges(null), clones = [{ path: WEB, name: "web" }];
+  const card = (extra = {}, more = {}) => ({ pr: conflicting(extra), clones, ...more });
+  assert.deepEqual(merges.due([card({ conflicts: false }), card({ conflicts: null }), card({}, { clones: [] }), card({}, { clones: undefined }), card({ baseOid: undefined })]), []);
+  const [job, ...rest] = merges.due([card(), card()]);
+  assert.equal(rest.length, 0);
+  assert.deepEqual(merges.due([card()]), []);
+  await merges.look(job);
+  assert.deepEqual(runs, [[[BASE_OID, HEAD_OID], { cwd: WEB, on: null, timeout: QUICK }]]);
+  assert.deepEqual(merges.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: 1, files: ["a.js"], exact: true } });
+  assert.deepEqual(merges.due([card()]), []);
+  const later = merges.due([card({ oid: "e".repeat(40) })]);
+  assert.equal(later.length, 1);
+  await merges.look(later[0]);
+  assert.deepEqual(merges.due([card({ oid: "e".repeat(40), baseOid: "f".repeat(40) })]).length, 1);
+  assert.deepEqual(new Merges(merges.shown()).due([card({ oid: "e".repeat(40) })]), []);
+});
+
+test("a trial merge that cannot run, or that finds the commits missing in every clone, saves no count and is not tried again for the same commits", async () => {
+  const real = globalThis.host.scan;
+  let runs = 0;
+  globalThis.host.scan = async (command, args, options) => args[1] === MERGE ? (runs++, { code: 1, stdout: "", stderr: "not something we can merge" }) : real(command, args, options);
+  const merges = new Merges(null), clones = [{ path: WEB, name: "web" }, { path: "/Users/m/other", name: "other" }];
+  const [job] = merges.due([{ pr: conflicting(), clones }]);
+  await merges.look(job);
+  assert.equal(runs, 2);
+  assert.deepEqual(merges.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: null } });
+  assert.equal(mergeFor(merges.shown(), conflicting()), null);
+  assert.deepEqual(merges.due([{ pr: conflicting(), clones }]), []);
+  globalThis.host.scan = async (command, args) => { if (args[1] === MERGE) throw new Error("spawn sh ENOENT"); return real(command, args); };
+  const failed = new Merges(null), [again] = failed.due([{ pr: conflicting(), clones }]);
+  await failed.look(again);
+  assert.deepEqual(failed.shown(), { [urlOf(7)]: { head: HEAD_OID, base: BASE_OID, total: null } });
+});
+
+const realRun = (env) => (command, args, options) => new Promise((resolve) => execFile(command, args, { cwd: options.cwd, timeout: options.timeout, env: { ...process.env, ...env } },
+  (error, stdout, stderr) => resolve({ code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stdout, stderr })));
+
+function scratchRepo(root) {
+  const dir = join(root, "web"), git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+  execFileSync("git", ["init", "-q", "-b", "main", dir]);
+  for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"]]) git("config", key, value);
+  const write = (name, text) => execFileSync("sh", ["-c", 'printf "%s\\n" "$2" > "$1"', "sh", join(dir, name), text]);
+  for (const name of ["a.js", "b c.js", "d.js", "--help"]) write(name, "start");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  git("switch", "-qc", "feature");
+  for (const name of ["a.js", "b c.js", "--help"]) write(name, "theirs");
+  git("commit", "-qam", "feature");
+  const head = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  for (const name of ["a.js", "b c.js", "--help"]) write(name, "ours");
+  git("commit", "-qam", "main");
+  const older = git("rev-parse", "HEAD");
+  write("a.js", "newer");
+  git("commit", "-qam", "newer main");
+  const base = git("rev-parse", "HEAD");
+  git("remote", "add", "origin", "git@github.com:acme/web.git");
+  git("update-ref", "refs/remotes/origin/main", older);
+  write("d.js", "staged");
+  git("add", "d.js");
+  write("b c.js", "unstaged");
+  git("stash", "push", "-q", "--keep-index");
+  write("b c.js", "unstaged again");
+  git("gc", "-q");
+  const state = () => JSON.stringify({ refs: git("for-each-ref", "--format=%(refname) %(objectname)"), head: readFileSync(join(dir, ".git/HEAD"), "utf8"), index: readFileSync(join(dir, ".git/index")).toString("base64"),
+    config: readFileSync(join(dir, ".git/config"), "utf8"), status: git("status", "--porcelain=v2", "--branch"), stash: git("stash", "list"), objects: git("count-objects", "-v"), loose: git("count-objects") });
+  return { dir, head, base, older, state };
+}
+
+test("a trial merge, run for real by git on a scratch repo, counts and names the files that conflict and leaves the clone's branches, index, checkout, stash, configuration and objects as they were", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), temp = join(root, "tmp");
+  execFileSync("mkdir", [temp]);
+  try {
+    const repo = scratchRepo(root), before = repo.state(), run = realRun({ TMPDIR: temp });
+    globalThis.host.scan = run;
+    globalThis.host.exec = run;
+    assert.deepEqual(await conflicted(conflicting({ oid: repo.head, baseOid: repo.base, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), { total: 3, files: ["--help", "a.js", "b c.js"], exact: true });
+    assert.equal(repo.state(), before);
+    assert.deepEqual(readdirSync(temp), []);
+    assert.deepEqual(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), { total: 3, files: ["--help", "a.js", "b c.js"], exact: false });
+    assert.equal(await conflicted(conflicting({ oid: repo.base, baseOid: repo.older, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), null);
+    assert.equal(await conflicted(conflicting({ oid: LOCAL_OID, baseOid: repo.base, url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), null);
+    assert.equal(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID, base: "develop", url: urlOf(7) }), [{ path: repo.dir, name: "web" }]), null);
+    assert.equal(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID, url: urlOf(7, "acme/other") }), [{ path: repo.dir, name: "web" }]), null);
+    assert.equal(repo.state(), before);
+    assert.deepEqual(readdirSync(temp), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a conflicting card with a clone works out its files once in the open sidebar and shows the count in its conflicts tooltip in the open list and the hover overlay, while its spoken label and place stay as GitHub's conflict state left them", async () => {
+  const runs = [];
+  globalThis.host.scan = async (command, args, options) => {
+    if (args[1] === MERGE) { runs.push(args.slice(3)); return treeOut("app/Models/User.php", "routes/web.php", "composer.lock", "package.json"); }
+    scans.push([command, args, options]);
+    return { code: 0, stdout: cloneList, stderr: "" };
+  };
+  const mounted = await withClone([fixParser({ mergeable: "CONFLICTING", headRefOid: HEAD_OID, baseRef: { target: { oid: BASE_OID } } }), fixParser({ number: 8, url: urlOf(8), headRefOid: HEAD_OID, baseRef: { target: { oid: BASE_OID } } }), fixParser({ number: 9, url: urlOf(9), mergeable: "UNKNOWN", headRefOid: HEAD_OID, baseRef: { target: { oid: BASE_OID } } })]);
+  const label = globalThis.labels.get(away(7)), at = globalThis.ids.indexOf(away(7));
+  await mounted.tick();
+  await mounted.tick();
+  assert.deepEqual(runs, [[BASE_OID, HEAD_OID]]);
+  assert.deepEqual(Object.keys(store.get(MERGES)), [urlOf(7)]);
+  const tip = "Merge conflicts with main\n4 files conflict\napp/Models/User.php, routes/web.php, composer.lock and 1 more\nResolve them before it can merge";
+  for (const [place, layoutOf, mounted_] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted_()).view);
+    assert.equal(globalThis.tips.get(`${away(7)}-conflicts`), tip, place);
+    assert.equal(globalThis.labels.get(away(7)), label, place);
+  }
+  shownLayout = tree();
+  draw(mounted.view);
+  assert.equal(globalThis.ids.indexOf(away(7)), at);
+  assert.equal(runs.length, 1);
+});
+
+test("a conflicting card with no clone starts no trial merge and its conflicts tooltip still says it conflicts with no count", async () => {
+  const runs = [];
+  globalThis.host.scan = async (command, args, options) => args[1] === MERGE ? (runs.push(args), treeOut("a.js")) : (scans.push([command, args, options]), { code: 0, stdout: cloneList, stderr: "" });
+  const mounted = await withClone([fixParser({ mergeable: "CONFLICTING", headRefOid: HEAD_OID, baseRef: { target: { oid: BASE_OID } } })], WEB_REMOTE, "");
+  await mounted.tick();
+  draw(mounted.view);
+  assert.deepEqual(runs, []);
+  assert.equal(globalThis.tips.get(`${away(7)}-conflicts`), "Merge conflicts with main\nResolve them before it can merge");
 });

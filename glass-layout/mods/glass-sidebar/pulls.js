@@ -18,7 +18,7 @@ const REQUESTS = "reviewRequests(first: 20) { totalCount nodes { requestedReview
 const COMMITS = "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
 const RULES = "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments } refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts } "
   + "rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } ... on WorkflowsParameters { workflows { path } } } } } ";
-const GATE = `baseRef { ${RULES}} repository { defaultBranchRef { ${RULES}} trunk: defaultBranchRef { name } } `
+const GATE = `baseRef { target { oid } ${RULES}} repository { defaultBranchRef { ${RULES}} trunk: defaultBranchRef { name } } `
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
 const GATED = ["baseRef", "repository", "pushers"];
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt headRefOid additions deletions mergeable "
@@ -50,6 +50,7 @@ export const headKey = (repo, branch) => JSON.stringify([repo, branch]);
 const named = text => typeof text === "string" && text.trim() ? text : null;
 const HEAD = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
 const headOf = text => typeof text === "string" && HEAD.test(text) ? text : null;
+const oidOf = text => typeof text === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(text);
 const count = n => Number.isInteger(n) && n >= 0 ? n : null;
 const logins = list => Array.isArray(list) && list.every(named) ? [...list] : null;
 const pullUrl = (url, number) => typeof url === "string" && PULL.exec(url)?.[2] === String(number) ? url : null;
@@ -224,7 +225,7 @@ function requestedOf(node, me) {
 const trunkOf = node => named(node?.repository?.trunk?.name);
 const headed = (node, me, broken = false) => {
   const pr = readOne(flat(node), node ? { ...extrasOf(node), quorum: quorumOf(node, broken), mustPass: mustPassOf(node, broken), trunk: trunkOf(node) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
-  return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }) };
+  return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }), ...(oidOf(node.baseRef?.target?.oid) && { baseOid: node.baseRef.target.oid }) };
 };
 
 const trunkAt = (path, at) => path[at] === "repository" && path[at + 1] === "trunk";
@@ -293,7 +294,7 @@ function cleanPull(pr) {
     additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null, ...(answered(pr) && { checked: pr.checked }),
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
-    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
+    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees), ...(oidOf(pr.baseOid) && { baseOid: pr.baseOid }),
   };
 }
 
@@ -363,6 +364,7 @@ const factsOf = (node, broken) => {
     reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false, namedRequests: reviews ? namedIn(flat(node).reviewRequests) : false,
     checks: broken.has("commits") ? null : checksOf(x.statusCheckRollup, x.whole.checks), ...failuresOf(broken.has("commits") ? null : x.statusCheckRollup, x.whole.checks), updated, oid,
     quorum: quorumOf(node, GATED.some(f => broken.has(f))), mustPass: mustPassOf(node, GATED.some(f => broken.has(f))), trunk: trunkOf(node),
+    ...(!broken.has("baseRef") && oidOf(node.baseRef?.target?.oid) && { baseOid: node.baseRef.target.oid }),
   };
 };
 const brokenIn = (errors, key) => !Array.isArray(errors) ? new Set()
@@ -399,7 +401,7 @@ const parentIn = p => p && typeof p === "object" && count(p.number) > 0 && named
 
 const reviewersIn = list => Array.isArray(list) && list.every(r => named(r?.name) && STATES.includes(r.state)) ? list.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })) : null;
 const factsIn = facts => facts && typeof facts === "object" && (facts.reviewers === null || reviewersIn(facts.reviewers)) && Number.isFinite(facts.updated) && named(facts.oid)
-  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, trunk: named(facts.trunk), updated: facts.updated, oid: facts.oid } : null;
+  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, trunk: named(facts.trunk), updated: facts.updated, oid: facts.oid, ...(oidOf(facts.baseOid) && { baseOid: facts.baseOid }) } : null;
 
 const current = (pr, facts) => Boolean(facts) && facts.oid === pr.oid && Number.isFinite(pr.updated) && facts.updated >= pr.updated;
 export const withFacts = (pr, facts) => {
@@ -407,7 +409,7 @@ export const withFacts = (pr, facts) => {
   const reviewers = facts.reviewers ?? pr.reviewers;
   const both = key => pr.checks !== "failing" ? facts[key] ?? null : Array.isArray(pr[key]) && Array.isArray(facts[key]) ? [...new Set([...pr[key], ...facts[key]])] : null;
   const failures = !Array.isArray(facts.failedChecks) ? {} : { failedChecks: both("failedChecks"), testChecks: both("testChecks"), otherChecks: facts.otherChecks ?? null };
-  return { ...pr, reviewers, quorum: facts.quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
+  return { ...pr, reviewers, quorum: facts.quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, facts.quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests, ...(facts.baseOid && { baseOid: facts.baseOid }) };
 };
 
 export const LAST = 200;
