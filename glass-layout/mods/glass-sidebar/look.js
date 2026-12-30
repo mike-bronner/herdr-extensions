@@ -107,7 +107,8 @@ const TONES = {
   light: { approved: "#1a7f37", changes: "#cf222e", commented: "#0969da", waiting: "#b88700", addressed: "#59636e" },
   dark: { approved: "#3fb950", changes: "#f85149", commented: "#4493f8", waiting: "#d29922", addressed: "#9198a1" },
 };
-const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1;
+const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1, STEP = RING_BOX - OVERLAP, TIGHTEST = 3;
+const MARK = 13, DIGIT = 6.5, SIGN = 6.7, SPACE = 2.8, PILL_PAD = 5, ISSUE_PAD = 4, ISSUE_ICON = 9, ISSUE_GAP = 3;
 const PHOTO = RING_BOX - 2 * (STATUS_RING + PHOTO_GAP);
 const tones = t => TONES[dark(grounded(t).background) ? "dark" : "light"];
 export const ringTone = (t, r) => tones(t)[r.addressed ? "addressed" : r.state];
@@ -122,15 +123,21 @@ export function initials(name) {
 
 const faceFill = (t, name) => markFill(t, PALETTE[[...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % PALETTE.length]);
 
+const pillText = (pr, more) => more ? `#${pr.number} +${more}` : `#${pr.number}`;
+const textWidth = text => [...text].reduce((sum, c) => sum + (c === " " ? SPACE : /\d/.test(c) ? DIGIT : SIGN), 0);
+export const pillWidth = (pr, more = 0) => 2 * PILL_PAD + textWidth(pillText(pr, more));
+export const issueWidth = issue => 2 * (ISSUE_PAD + HAIRLINE) + ISSUE_ICON + ISSUE_GAP + textWidth(`#${issue.number}`);
+export const MARK_WIDTH = MARK;
+
 export function prPill(t, pr, id, more = 0) {
   const color = pr.draft ? t.dim : t.ansi2;
-  return div().id(id).flex_none().px(5).rounded(8).bg(color).text_size(10).font_semibold().text_color(t.background)
-    .accessibility_label(prLabel(pr)).child(more ? `#${pr.number} +${more}` : `#${pr.number}`);
+  return div().id(id).flex_none().px(PILL_PAD).rounded(8).bg(color).text_size(10).font_semibold().text_color(t.background)
+    .accessibility_label(prLabel(pr)).child(pillText(pr, more));
 }
 
 export function issueBadge(t, issue, id) {
-  return h_flex().id(id).flex_none().gap(3).px(4).rounded(8).border_1().border_color(t.border).items_center().text_size(10).font_semibold().text_color(t.dim)
-    .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(9).flex_none()).child(`#${issue.number}`);
+  return h_flex().id(id).flex_none().gap(ISSUE_GAP).px(ISSUE_PAD).rounded(8).border_1().border_color(t.border).items_center().text_size(10).font_semibold().text_color(t.dim)
+    .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(ISSUE_ICON).flex_none()).child(`#${issue.number}`);
 }
 
 function face(t, name, avatar, id, label, size) {
@@ -146,17 +153,22 @@ export const authorLabel = pr => pr.author ? `by ${pr.author}` : null;
 export const authorFace = (t, pr, id) => pr.author ? h_flex().id(`${id}-tip`).w(RING_BOX).flex_none().justify_center().tooltip(authorTip(pr))
   .child(face(t, pr.author, pr.authorAvatar, id, authorLabel(pr), FACE).border_1().border_color(t.popover)) : null;
 
-export function reviewerFace(t, r, id, parted) {
+export function reviewerFace(t, r, id, overlap = 0) {
   return h_flex().id(`${id}-tip`).relative().size(RING_BOX).flex_none().items_center().justify_center().rounded_full().bg(t.popover).tooltip(faceTip(r))
-    .when(Boolean(parted), el => el.ml(-OVERLAP).child(div().id(`${id}-gap`).absolute().top(0).left(-HAIRLINE).size(RING_BOX).rounded_full().bg(t.popover)))
+    .when(overlap > 0, el => el.ml(-overlap).child(div().id(`${id}-gap`).absolute().top(0).left(-HAIRLINE).size(RING_BOX).rounded_full().bg(t.popover)))
     .child(face(t, r.name, r.avatar, id, faceLabel(r), PHOTO))
     .child(div().id(`${id}-ring`).absolute().top(0).left(0).size_full().rounded_full().border(STATUS_RING).border_color(ringTone(t, r)));
 }
 
-export function reviewerFaces(t, pr, id) {
+export const faceStep = (count, room) => count < 2 ? STEP : Math.min(STEP, Math.max(TIGHTEST, Math.floor((room - RING_BOX) / (count - 1))));
+export const facesWidth = (count, step) => count ? RING_BOX + (count - 1) * step : 0;
+export const facesFit = (count, room) => facesWidth(count, TIGHTEST) <= room;
+
+export function reviewerFaces(t, pr, id, room = Infinity) {
   if (!pr.reviewers.length) return null;
+  const overlap = RING_BOX - faceStep(pr.reviewers.length, room);
   return h_flex().id(`${id}-faces`).flex_none().items_center()
-    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`, i > 0)));
+    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`, i > 0 ? overlap : 0)));
 }
 
 export const REASON = { needs: "an agent needs you", asked: "asks for your review", changes: "changes requested", ready: "ready to merge", review: "in review", draft: "draft" };
@@ -188,7 +200,7 @@ const PULL_MARK = { passing: ["circle-check-solid", "ansi2"], failing: ["octagon
 
 export function pullMark(t, kind, words, id, tip = words) {
   const [icon, tone] = PULL_MARK[kind];
-  return div().id(id).flex_none().accessibility_label(words).tooltip(tip).child(svg(`mods/glass-sidebar/${icon}.svg`).size(13).flex_none().text_color(typeof tone === "function" ? tone(t) : t[tone]));
+  return div().id(id).flex_none().accessibility_label(words).tooltip(tip).child(svg(`mods/glass-sidebar/${icon}.svg`).size(MARK).flex_none().text_color(typeof tone === "function" ? tone(t) : t[tone]));
 }
 export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(pr.behind, "commit")} behind ${pr.base ?? "base"}` : `up to date with ${pr.base ?? "base"}`;
 export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;

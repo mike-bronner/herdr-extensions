@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueTip, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueTip, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -27,6 +27,11 @@ const INNER = 2;
 const FOLD = 6;
 const ROWS_FOOT = 8;
 const RAIL_PAD = 10;
+const LIST_PAD = 10;
+const CARD_PAD = 8;
+const ROW_INSET = 2 * (LIST_PAD + CARD_PAD + 1);
+const PULL_GAP = 4;
+const TIGHT_GAP = 2;
 const GUESS = { heading: 28, pr: 74, agent: 52, more: 20, head: 34, line: 28, row: 26, "rail-pr": 52, "rail-agent": 50, "rail-card": 56, "rail-row": 28, "rail-gap": 6 };
 const guess = shape => GUESS[shape.split(":")[0]] ?? 40;
 const zoomOf = () => Number(settings()?.zoom) || 1;
@@ -777,9 +782,7 @@ export default class GlassSidebar extends View {
   }
 
   placeRow(t, card, id) {
-    const main = card.url ? (card.branch ? false : null) : card.main, author = card.pr ? authorFace(t, card.pr, `${id}-author`) : null, issue = card.pr?.issue;
-    const badge = issue && this.link(issueBadge(t, issue, `${id}-issue`).tooltip(issueTip(issue)), issue.url);
-    const end = badge && author ? h_flex().id(`${id}-end`).flex_none().gap(5).items_center().child(badge).child(author) : badge || author;
+    const main = card.url ? (card.branch ? false : null) : card.main, end = card.pr ? authorFace(t, card.pr, `${id}-author`) : null;
     return h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
       .child(div().min_w(0).max_w(110).truncate().font_medium().child(card.name))
       .when(main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(10).gap(5).items_center()
@@ -789,14 +792,18 @@ export default class GlassSidebar extends View {
       .when(Boolean(end), el => el.when(main === null, el => el.child(div().flex_1())).child(end));
   }
 
-  pullRow(t, card, id, faces, checks) {
-    const pr = card.pr;
-    return h_flex().id(`${id}-pull`).gap(4).items_center().text_size(11)
-      .child(this.link(prPill(t, pr, `${id}-pr`, card.extra.length).tooltip(prTip(pr, card.extra)), pr.url))
-      .when(Boolean(checks), el => el.child(checks))
-      .when(stacked(pr), el => el.child(pullMark(t, "stacked", stackWords(pr), `${id}-stacked`, stackTip(pr))))
-      .when(pr.conflicts === true, el => el.child(pullMark(t, "conflicts", CONFLICTS, `${id}-conflicts`, conflictsTip(pr, card.merge))))
-      .when(pr.threads > 0, el => el.child(pullMark(t, "threads", threadWords(pr), `${id}-threads`, threadsTip(pr))))
+  pullRow(t, card, id, checks) {
+    const pr = card.pr, issue = pr.issue;
+    const marks = [checks, stacked(pr) && pullMark(t, "stacked", stackWords(pr), `${id}-stacked`, stackTip(pr)),
+      pr.conflicts === true && pullMark(t, "conflicts", CONFLICTS, `${id}-conflicts`, conflictsTip(pr, card.merge)),
+      pr.threads > 0 && pullMark(t, "threads", threadWords(pr), `${id}-threads`, threadsTip(pr))].filter(Boolean);
+    const lead = [this.link(prPill(t, pr, `${id}-pr`, card.extra.length).tooltip(prTip(pr, card.extra)), pr.url),
+      issue && this.link(issueBadge(t, issue, `${id}-issue`).tooltip(issueTip(issue)), issue.url), ...marks].filter(Boolean);
+    const room = openWidth(layout()) - ROW_INSET - pillWidth(pr, card.extra.length) - (issue ? issueWidth(issue) : 0) - marks.length * MARK_WIDTH;
+    const gap = facesFit(pr.reviewers.length, room - (lead.length + 1) * PULL_GAP) ? PULL_GAP : TIGHT_GAP;
+    const faces = reviewerFaces(t, pr, id, room - (lead.length + 1) * gap);
+    return h_flex().id(`${id}-pull`).gap(gap).items_center().text_size(11)
+      .children(lead)
       .child(div().flex_1())
       .when(Boolean(faces), el => el.child(faces));
   }
@@ -812,7 +819,7 @@ export default class GlassSidebar extends View {
   }
 
   framed(t, card, id, body) {
-    const face = div().px(8).py(6).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border).child(body);
+    const face = div().px(CARD_PAD).py(6).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border).child(body);
     return this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), this.act(card));
   }
 
@@ -827,7 +834,7 @@ export default class GlassSidebar extends View {
   }
 
   prCard(t, card, now) {
-    const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
+    const id = `card-${card.key}`, pr = card.pr;
     const shown = shownChecks(pr), checks = checksWords(shown) && checksMark(t, shown, `${id}-checks`, checksTip(pr, shown));
     const waited = waitedOf(card), title = card.url
       ? this.titleRow(t, card, id, pr.title, waited === null ? null : age(now - waited), null, this.leaveMark(t, card, kind => `${id}-${kind}`, 12))
@@ -835,7 +842,7 @@ export default class GlassSidebar extends View {
     const body = v_flex().gap(4)
       .child(title)
       .child(this.placeRow(t, card, id))
-      .child(this.pullRow(t, card, id, faces, checks));
+      .child(this.pullRow(t, card, id, checks));
     return this.framed(t, card, id, body);
   }
 
@@ -1108,12 +1115,12 @@ export default class GlassSidebar extends View {
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
     return (keyboard ? this.keyed(body) : body)
       .child(filterRow)
-      .when(Boolean(lead), el => el.child(v_flex().id("glass-sidebar-sticky").flex_none().px(10).pb(FOLD).child(lead.draw())))
+      .when(Boolean(lead), el => el.child(v_flex().id("glass-sidebar-sticky").flex_none().px(LIST_PAD).pb(FOLD).child(lead.draw())))
       .child(v_flex().id("glass-sidebar-area").flex_1().min_h(0).on_size_change(this.spaced)
-        .when(top.length > 0, el => el.child(v_flex().id("glass-sidebar-stack").flex_none().px(10).pb(GAP).gap(GAP).children(top)))
-        .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(ROWS_FOOT).gap(GAP).overflow_y_scrollbar(), false)
+        .when(top.length > 0, el => el.child(v_flex().id("glass-sidebar-stack").flex_none().px(LIST_PAD).pb(GAP).gap(GAP).children(top)))
+        .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(LIST_PAD).pt(HALO).pb(ROWS_FOOT).gap(GAP).overflow_y_scrollbar(), false)
           .children(draw()))
-        .when(bottom.length > 0, el => el.child(v_flex().id("glass-sidebar-below").flex_none().px(10).pt(GAP).gap(GAP).children(bottom))))
+        .when(bottom.length > 0, el => el.child(v_flex().id("glass-sidebar-below").flex_none().px(LIST_PAD).pt(GAP).gap(GAP).children(bottom))))
       .when(rings.length > 0, el => el.child(this.usage(t, rings, "glass-sidebar-usage", h_flex().flex_wrap().px(14).pt(8).pb(12).gap(10), "usage-")));
   }
 

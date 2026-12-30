@@ -6588,7 +6588,28 @@ test("a card whose pull request closes an issue shows a badge with the issue's n
   assert.equal(globalThis.tips.get(id), `Closes issue #5 in acme/web\n${OPEN_TIP}`);
   assert.equal(globalThis.labels.get(id), "Closes issue #5");
   assert.ok(globalThis.labels.get(CARD).includes("closes issue #5"));
-  assert.ok(holds(rowsOf(CARD)[1], id) && holds(rowsOf(CARD)[1], `${CARD}-author`));
+  assert.ok(holds(rowsOf(CARD)[2], id) && !holds(rowsOf(CARD)[1], id) && holds(rowsOf(CARD)[1], `${CARD}-author`));
+});
+
+test("on a full card the issue badge sits right after the PR badge and before every mark on the pull request row, not on the branch row, and each of six reviewer faces keeps its ring and tooltip, in the open list and the hover overlay", async () => {
+  const six = [...FOUR.latestReviews, review("eve", "APPROVED"), review("fay", "COMMENTED")];
+  prs.feature = [open(412, { ...FOUR, latestReviews: six, baseRefName: "feature/base", mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")], closingIssuesReferences: [issue(99)] })];
+  threads.PR_412 = trunked(detail([false, false, true], 7));
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted()).view);
+    const [, branch, pull] = rowsOf(CARD), at = (id) => kids(pull).findIndex((part) => holds(part, id));
+    const order = ["pr", "issue", "checks", "stacked", "conflicts", "threads", "faces"].map((part) => at(`${CARD}-${part}`));
+    assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1])), `${place}: ${order}`);
+    assert.ok(!holds(branch, `${CARD}-issue`) && holds(branch, `${CARD}-author`), place);
+    for (let i = 0; i < 6; i++) {
+      assert.ok(globalThis.ids.includes(`${CARD}-face-${i}-ring`), `${place}: ring ${i}`);
+      assert.ok(globalThis.tips.get(`${CARD}-face-${i}-tip`), `${place}: tooltip ${i}`);
+    }
+  }
 });
 
 test("a card with no linked issue, or one whose address the sidebar does not accept, shows no issue badge", async () => {
