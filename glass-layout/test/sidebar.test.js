@@ -14373,6 +14373,30 @@ test("a card's issue badge shows the cleaned issue title first in its hover card
   }
 });
 
+const fontFamilies = (bytes) => {
+  const tables = bytes.readUInt16BE(4), at = Array.from({ length: tables }, (_, i) => 12 + 16 * i).find((o) => bytes.toString("latin1", o, o + 4) === "name");
+  const table = bytes.readUInt32BE(at + 8), count = bytes.readUInt16BE(table + 2), strings = table + bytes.readUInt16BE(table + 4);
+  return Array.from({ length: count }, (_, i) => table + 6 + 12 * i).filter((r) => bytes.readUInt16BE(r) === 3 && bytes.readUInt16BE(r + 6) === 1)
+    .map((r) => Buffer.from(bytes.subarray(strings + bytes.readUInt16BE(r + 10), strings + bytes.readUInt16BE(r + 10) + bytes.readUInt16BE(r + 8))).swap16().toString("utf16le"));
+};
+
+test("the issue title asks for a font family that a font in the sidebar's own fonts folder carries, never the plain Geist that every other text uses, and that folder ships the font's license", async () => {
+  const folder = new URL("../mods/glass-sidebar/fonts/", import.meta.url), files = readdirSync(folder);
+  const families = files.filter((name) => /\.(ttf|otf)$/.test(name)).flatMap((name) => fontFamilies(Buffer.from(readFileSync(new URL(name, folder)))));
+  assert.ok(families.length > 0 && !families.includes("Geist"), JSON.stringify(families));
+  assert.match(readFileSync(new URL("LICENSE-Geist.txt", folder), "utf8"), /SIL Open Font License, Version 1\.1/);
+  prs.feature = [open(412, { closingIssuesReferences: [issue(99)] })];
+  threads.PR_412 = { ...detail([false], 0), ...issueParts(linkedNode({ title: "Fix the login" })) };
+  store = new Map();
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  const asked = globalThis.logs.get(`${CARD}-issue-title`).filter(([k]) => k === "font_family").map(([, family]) => family);
+  assert.equal(asked.length, 1);
+  assert.ok(families.includes(asked[0]), asked[0]);
+});
+
 test("on both Glass themes the issue badge fills with a color of its own for each board status color, open shares the green status's fill, completed the purple's and not planned and duplicate the gray's, an unknown issue keeps no fill, and its number and icon pass 4.5:1 on every fill", () => {
   Object.assign(globalThis, { ids: [], texts: [], labels: new Map(), tips: new Map(), logs: new Map() });
   const badge = (t, issueState, id) => {

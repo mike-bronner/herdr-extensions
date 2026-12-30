@@ -38,7 +38,7 @@ function withHome(body) {
   }
 }
 
-const same = (from, to) => readdirSync(from).every((name) => readFileSync(join(from, name)).equals(readFileSync(join(to, name))));
+const same = (from, to) => readdirSync(from, { withFileTypes: true }).every((entry) => entry.isDirectory() ? same(join(from, entry.name), join(to, entry.name)) : readFileSync(join(from, entry.name)).equals(readFileSync(join(to, entry.name))));
 
 test("every mod Glass names is installed by the step, ships with Herdr, or is listed as coming from elsewhere", () => {
   const nodes = (node) => [node, ...(node.children ?? []).flatMap(nodes)];
@@ -53,6 +53,7 @@ test("one run into an empty Herdr home installs the layout, its themes and every
       assert.ok(readFileSync(join(home, file)).equals(readFileSync(join(repo, "glass-layout", file))), file);
     }
     for (const [name, folder] of Object.entries(MODS)) assert.ok(same(join(repo, folder), join(home, "mods", name)), name);
+    assert.deepEqual(readdirSync(join(home, "mods/glass-sidebar/fonts")).sort(), ["GlassGeist-Bold.ttf", "LICENSE-Geist.txt"]);
     assert.match(result.stderr, /herdr-app is not on PATH/);
     assert.equal(result.status, 1);
   });

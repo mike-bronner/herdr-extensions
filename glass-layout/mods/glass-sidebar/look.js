@@ -218,7 +218,7 @@ export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(
 export const issueWords = pr => pr.issue ? [`closes issue #${pr.issue.number}`, issueStatus(pr.issue)].filter(Boolean).join(", ") : null;
 export const assignedWords = pr => pr.assignees?.length ? `assigned to ${pr.assignees.join(", ")}` : null;
 
-const SHOWN = 3, LINE = 120, NAME = 40, TIP_DELAY = 500;
+const SHOWN = 3, LINE = 120, NAME = 40, TIP_DELAY = 500, TITLE_FONT = "Glass Geist";
 export const OPEN_TIP = "Click to open in the browser";
 export const upper = text => text && `${text[0].toUpperCase()}${text.slice(1)}`;
 const tip = lines => lines.filter(Boolean).map(line => plain(line, LINE)).join("\n");
@@ -265,7 +265,7 @@ export function issueCard(t, issue, id, trigger, width) {
   const title = issueTitle(issue);
   return HoverCard.new(`${id}-card`).open_delay(TIP_DELAY).anchor("top_left").trigger(trigger)
     .content(v_flex().id(`${id}-tip`).max_w(width).px(8).py(4).rounded(6).bg(t.surface).border_1().border_color(t.border).shadow_md().text_size(12).text_color(t.foreground)
-      .when(Boolean(title), el => el.child(div().id(`${id}-title`).font_bold().child(title)))
+      .when(Boolean(title), el => el.child(div().id(`${id}-title`).font_family(TITLE_FONT).font_bold().child(title)))
       .children(issueTip(issue).split("\n").map(line => div().child(line))));
 }
 
