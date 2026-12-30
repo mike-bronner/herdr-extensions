@@ -71,7 +71,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, Details, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -12947,4 +12947,87 @@ test("a further page of the search stamps a known conflicts answer with the time
   search.after.mine = "0";
   assert.equal(await search.more("mine"), true);
   assert.deepEqual(search.shown().mine.map((pr) => [pr.conflicts, pr.checked]), [[false, NOW], [null, undefined]]);
+});
+
+test("a known conflicts answer that repeats the earlier one for the same head keeps the earlier time, unless the other route holds a different answer at least as new", () => {
+  const read = { url: PR_412, oid: "c0ffee" }, before = (conflicts) => ({ ...read, conflicts, checked: NOW - 5 });
+  for (const answer of [true, false]) {
+    assert.equal(keptConflicts({ ...read, conflicts: answer }, before(answer), NOW).checked, NOW - 5);
+    assert.equal(keptConflicts({ ...read, conflicts: answer }, before(answer), NOW, [{ ...read, conflicts: answer, checked: NOW - 1 }]).checked, NOW - 5);
+    assert.equal(keptConflicts({ ...read, conflicts: answer }, before(answer), NOW, [{ ...read, conflicts: !answer, checked: NOW - 6 }]).checked, NOW - 5);
+    for (const at of [NOW - 5, NOW - 1]) assert.equal(keptConflicts({ ...read, conflicts: answer }, before(answer), NOW, [{ ...read, conflicts: !answer, checked: at }]).checked, NOW, String(at));
+    assert.equal(keptConflicts({ ...read, conflicts: answer }, before(answer), NOW, [{ ...read, oid: "beef", conflicts: !answer, checked: NOW - 1 }]).checked, NOW - 5);
+  }
+});
+
+test("a tie in time between the branch read and the search goes to the conflict whichever route holds it", () => {
+  const at = { url: PR_412, oid: "c0ffee", checked: NOW };
+  assert.equal(withConflicts({ ...at, conflicts: false }, [{ ...at, conflicts: true }]).conflicts, true);
+  assert.equal(withConflicts({ ...at, conflicts: true }, [{ ...at, conflicts: false }]).conflicts, true);
+});
+
+test("the branch read keeps the last known answer of at most the bounded number of heads, the oldest dropped first", async () => {
+  const pulls = new Pulls(Object.fromEntries(Array.from({ length: LAST + 1 }, (_, i) => [headKey(SHOP, `b${i}`), saved(i + 1, { conflicts: true, checked: NOW, oid: "c0ffee" })])));
+  assert.equal(pulls.last.size, LAST);
+  assert.equal(pulls.last.has(headKey(SHOP, "b0")), false);
+  for (const value of [null, "x", [saved(1, { conflicts: true, checked: NOW })]]) assert.equal(new Pulls(value).last.size, 0, JSON.stringify(value));
+  prs.feature = [open(412, { mergeable: "CONFLICTING" })];
+  await pulls.look({ key: FEATURE_PR, machine: null, cwd: "/wt/shop/feature", branch: "feature" });
+  assert.equal(pulls.last.size, LAST);
+  assert.deepEqual([...pulls.last.keys()].slice(-1), [FEATURE_PR]);
+  assert.equal(pulls.last.has(headKey(SHOP, "b1")), false);
+});
+
+const moveFeature = (branch) => {
+  repos["/wt/shop/feature"].head = `refs/heads/${branch}`;
+  livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, branch } : p));
+};
+for (const [startup, later, section, mark] of [["MERGEABLE", "CONFLICTING", "section-idle", [CONFLICTS_SVG]], ["CONFLICTING", "MERGEABLE", "section-waiting", null]]) test(`a branch that leaves its pane and comes back while GitHub answers unknown keeps the ${later} answer read after startup over the ${startup} one saved before it`, async () => {
+  await mergeableRead({ branch: startup });
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  prs.feature = [waitingPull({ mergeable: later })];
+  await readAgain(tick, NOW + EVERY);
+  moveFeature("other");
+  await readAgain(tick, NOW + 2 * EVERY);
+  await tick();
+  assert.equal(store.get(PULLS)[FEATURE_PR], undefined);
+  moveFeature("feature");
+  prs.feature = [waitingPull({ mergeable: "UNKNOWN" })];
+  await readAgain(tick, NOW + 3 * EVERY);
+  await tick();
+  draw(view);
+  assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], [section, mark]);
+  assert.equal(store.get(PULLS)[FEATURE_PR].conflicts, later === "CONFLICTING");
+});
+
+test("a branch read and a search that repeat the same answers one interval later save nothing new", async () => {
+  const { tick } = await mergeableRead({ branch: "MERGEABLE", search: "MERGEABLE" });
+  const [branchReads, searched, saves] = [asks.length, searches.length, writes.filter((key) => key === PULLS || key === SEARCH).length];
+  await readAgain(tick, NOW + EVERY);
+  assert.ok(asks.length > branchReads && searches.length > searched);
+  assert.equal(writes.filter((key) => key === PULLS || key === SEARCH).length, saves);
+});
+
+for (const [first, then, section, mark] of [["MERGEABLE", "CONFLICTING", "section-idle", [CONFLICTS_SVG]], ["CONFLICTING", "MERGEABLE", "section-waiting", null]]) test(`a card on screen moves when only the search's answer for the same head changes from ${first} to ${then}`, async () => {
+  const { view, tick } = await mergeableRead({ search: first });
+  assert.notEqual(sectionOf(CARD), section);
+  found.mine = [searched412({ mergeable: then })];
+  await readAgain(tick, NOW + EVERY);
+  draw(view);
+  assert.deepEqual([sectionOf(CARD), markIn(CARD, "conflicts")], [section, mark]);
+});
+
+test("a checked-out pull request by another author, listed only among the review requests, takes the search's conflict for the same head while its branch read says unknown", async () => {
+  livePanes = livePanes.filter((p) => p.pane !== "p7");
+  prs.feature = [open(412, { author: { login: "sam" }, reviewRequests: [{ __typename: "User", login: "mike" }], mergeable: "UNKNOWN" })];
+  found.review = [node(412, { url: PR_412, mergeable: "CONFLICTING" })];
+  threads.PR_412 = detail([], 0);
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.deepEqual(markIn(CARD, "conflicts"), [CONFLICTS_SVG]);
+  assert.ok(globalThis.labels.get(CARD).includes("has conflicts"));
 });
