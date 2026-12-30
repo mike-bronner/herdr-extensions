@@ -300,7 +300,7 @@ function cleanPull(pr) {
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees), ...(oidOf(pr.baseOid) && { baseOid: pr.baseOid }),
-    ...(Number.isFinite(pr.seen) && { seen: pr.seen }),
+    ...(Number.isFinite(pr.seen) && { seen: pr.seen }), ...(typeof pr.heldConflicts === "boolean" && { heldConflicts: pr.heldConflicts }),
   };
 }
 
@@ -455,7 +455,7 @@ const approvedNow = (pr, r) => r.state !== "approved" || pr.reviewers.some(b => 
 const renewed = (pr, facts) => facts.oid === pr.oid ? facts.reviewers : facts.reviewers.flatMap(r => approvedNow(pr, r));
 export const withFacts = (pr, facts, held = false) => {
   if (!current(pr, facts) && !held) return pr;
-  const reviewers = facts.reviewers ? renewed(pr, facts) : pr.reviewers, quorum = facts.oid !== pr.oid && facts.quorum === true ? false : facts.quorum;
+  const reviewers = facts.reviewers ? renewed(pr, facts) : pr.reviewers, quorum = facts.oid !== pr.oid && facts.quorum === true ? null : facts.quorum;
   const both = key => pr.checks !== "failing" ? facts[key] ?? null : Array.isArray(pr[key]) && Array.isArray(facts[key]) ? [...new Set([...pr[key], ...facts[key]])] : null;
   const failures = !Array.isArray(facts.failedChecks) ? {} : { failedChecks: both("failedChecks"), testChecks: both("testChecks"), otherChecks: facts.otherChecks ?? null };
   return { ...pr, reviewers, quorum: quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests, ...(facts.baseOid && { baseOid: facts.baseOid }) };
@@ -468,10 +468,20 @@ const seenSince = (pr, before, now) => {
   const seen = sameVersion(pr, before) ? before.seen : now;
   return Number.isFinite(seen) ? { ...pr, seen } : pr;
 };
+const earlierConflicts = (pr, last, before) => !pr || pr.conflicts !== null ? null
+  : answered(last) && named(last.oid) && last.oid !== pr.oid && last.url === pr.url ? last.conflicts
+  : before && before.oid === pr.oid && before.url === pr.url && typeof before.heldConflicts === "boolean" ? before.heldConflicts : null;
+const withEarlier = (pr, last, before) => {
+  const held = earlierConflicts(pr, last, before);
+  return held === null ? pr : { ...pr, heldConflicts: held };
+};
+export const heldConflicts = (pr, now) => pr && pr.conflicts === null && typeof pr.heldConflicts === "boolean" && holdsAt(pr, now) ? { ...pr, conflicts: pr.heldConflicts } : pr;
 
 export class Pulls {
   constructor(saved = null) {
-    this.last = new Map(Object.entries(saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}).map(([key, pr]) => [key, cleanPull(pr)]).filter(([, pr]) => answered(pr)).slice(-LAST));
+    const all = Object.entries(saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}).map(([key, pr]) => [key, cleanPull(pr)]).filter(([, pr]) => pr);
+    this.last = new Map(all.filter(([, pr]) => answered(pr)).slice(-LAST));
+    this.saved = new Map(all);
     this.known = new Map();
     this.pending = new Set();
   }
@@ -494,10 +504,15 @@ export class Pulls {
     let found = null;
     try {
       const r = await exec("gh", ["pr", "list", "--state", "open", `--head=${branch}`, "--json", FIELDS], { cwd, on: machine, timeout: 20000 });
-      if (r.code === 0) found = { pr: keptConflicts(seenSince(readPull(r.stdout, branch), this.known.get(key)?.pr ?? this.last.get(key) ?? null, Date.now()), this.last.get(key) ?? null, Date.now(), rivals()) };
+      if (r.code === 0) {
+        const before = this.known.get(key)?.pr ?? this.saved.get(key) ?? this.last.get(key) ?? null, last = this.last.get(key) ?? null;
+        found = { pr: withEarlier(keptConflicts(seenSince(readPull(r.stdout, branch), before, Date.now()), last, Date.now(), rivals()), last, before) };
+      }
     } catch {}
     if (found) this.remember(key, found.pr);
-    this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found ? EVERY : RETRY });
+    if (found) this.saved.delete(key);
+    const unsure = found && heldConflicts(found.pr, Date.now()) !== found.pr;
+    this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found && !unsure ? EVERY : RETRY });
     this.pending.delete(key);
   }
 
@@ -607,10 +622,15 @@ const refused = text => {
   }
 };
 
+const keptFor = (prior, pr, asking) => {
+  const facts = factsIn(prior?.facts);
+  return Boolean(facts) && current(pr, facts) && (!asking.has(pr.url) || current(asking.get(pr.url), facts));
+};
+
 export class Details extends Search {
-  constructor() {
+  constructor(saved = null) {
     super();
-    this.found = {};
+    this.found = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
     this.tried = new Set();
     this.asking = new Map();
     this.unscoped = null;
@@ -625,8 +645,10 @@ export class Details extends Search {
   }
 
   async look(groups, seen = this.found, asking = this.asking) {
-    const found = {};
+    const found = {}, prior = seen && typeof seen === "object" ? seen : {};
+    let failed = false;
     for (const asked of groups) {
+      let read = {};
       try {
         const vars = asked.flatMap((pr, i) => ["-f", `i${i}=${pr.id}`, ...(pr.fork ? [] : ["-f", `b${i}=${pr.base}`])]);
         const ask = projects => exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked, seen, projects)}`, ...vars], { on: null, timeout: 20000 });
@@ -636,11 +658,16 @@ export class Details extends Search {
           this.unscoped = Date.now();
           r = await ask(false);
         }
-        Object.assign(found, readDetails(r.stdout, asked));
-      } catch {}
+        read = readDetails(r.stdout, asked);
+      } catch {
+        failed = true;
+      }
+      for (const pr of asked) if (!Object.hasOwn(read, pr.url) && Object.hasOwn(prior, pr.url) && keptFor(prior[pr.url], pr, asking)) read[pr.url] = prior[pr.url];
+      Object.assign(found, read);
     }
     for (const [url, version] of asking) if (Object.hasOwn(found, url)) found[url] = { ...found[url], asked: version };
     this.found = found;
+    this.wait = failed ? RETRY : EVERY;
     this.at = Date.now();
     this.pending = false;
   }

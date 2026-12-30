@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCo
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueCard, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts, withIssue } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, heldConflicts, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts, withIssue } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { MERGES, Merges, mergeClones, mergeFor, mergesOf } from "./merges.js";
@@ -154,9 +154,11 @@ export default class GlassSidebar extends View {
     this.git = new Checkouts();
     this.trees = new Worktrees();
     this.many = false;
+    this.heldFor = "";
+    this.heldNow = "";
     this.pulls = new Pulls(shared(PULLS));
     this.search = new Search(shared(SEARCH));
-    this.details = new Details();
+    this.details = new Details(shared(DETAILS));
     this.avatars = new Avatars(shared(AVATARS));
     this.clones = new Clones(shared(CLONES));
     this.merges = new Merges(shared(MERGES));
@@ -210,7 +212,7 @@ export default class GlassSidebar extends View {
     if (this.part !== "top") {
       this.look(cx);
       cx.timer.every(LOOK, cx => {
-        if (this.behind() || this.strays() || this.heldKeys() !== this.heldFor) cx.notify();
+        if (this.behind() || this.strays() || this.released()) cx.notify();
         this.look(cx);
         this.pull(cx);
         if (this.part === "list") this.start(cx);
@@ -1060,13 +1062,17 @@ export default class GlassSidebar extends View {
     });
   }
 
+  released() {
+    return window()?.visible !== false && this.heldKeys() !== this.heldFor;
+  }
+
   heldKeys(now = Date.now()) {
     const pulls = this.kept.pulls.of(stampOf(PULLS), () => shared(PULLS));
     return Object.entries(pulls.raw && typeof pulls.raw === "object" ? pulls.raw : {}).filter(([, pr]) => holdsAt(pr, now)).map(([key]) => key).join("\n");
   }
 
   saved() {
-    const all = shared(STAMPS), at = key => stampOf(key, all), now = Date.now(), held = this.heldFor = this.heldKeys(now);
+    const all = shared(STAMPS), at = key => stampOf(key, all), now = Date.now(), held = this.heldNow = this.heldKeys(now);
     const looks = this.kept.looks.of(`${at(AVATARS)}:${at(DETAILS)}`, () => [shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(at(PULLS), () => shared(PULLS)), search = this.kept.search.of(at(SEARCH), () => shared(SEARCH));
     if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls || this.ownPulls.search !== search || this.ownPulls.held !== held) this.ownPulls = { looks, pulls, search, held, by: new Map() };
     if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false)), review: search.review.map(pr => this.dress(pr, looks, false)) } };
@@ -1081,7 +1087,7 @@ export default class GlassSidebar extends View {
   dress(pr, { faces, details }, branch, now = Date.now()) {
     if (!pr) return pr;
     this.dressed++;
-    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? withFacts(pr, facts, holding(pr, facts, asked, now)) : pr;
+    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? heldConflicts(withFacts(pr, facts, holding(pr, facts, asked, now)), now) : pr;
     return { ...known, ...seen, issue: withIssue(known.issue, linked), authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: known.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
   }
 
@@ -1366,6 +1372,7 @@ export default class GlassSidebar extends View {
       this.triedAt = now;
       const drawn = this.part === "peek" ? this.peekView(t) : collapsed(layout()) ? this.railView(t) : this.list(t);
       this.drewAt = now;
+      this.heldFor = this.heldNow;
       return drawn;
     }
     if (this.part === "ask") return this.askView(t);
