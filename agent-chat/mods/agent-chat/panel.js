@@ -57,38 +57,58 @@ const autolinkAt = (text, at) => {
   return AUTOLINK.exec(text)?.[0].length ?? 0;
 };
 
-function escapeImages(text) {
-  let out = "";
+const escapeText = (text) => text.replace(/\\[\s\S]|!\[/g, (found) => (found === "![" ? "!\\[" : found));
+
+function spansOf(line) {
+  const parts = [];
+  let loose = false;
+  let from = 0;
   let at = 0;
-  while (at < text.length) {
-    if (text[at] === "\\" && at + 1 < text.length) {
-      out += text.slice(at, at + 2);
-      at += 2;
-    } else if (text[at] === "`") {
-      const run = ticksAt(text, at);
+  const take = (start, end) => {
+    if (start > from) parts.push({ span: false, text: line.slice(from, start) });
+    parts.push({ span: true, text: line.slice(start, end) });
+    at = from = end;
+  };
+  while (at < line.length) {
+    if (line[at] === "\\") at += 2;
+    else if (line[at] === "`") {
+      const run = ticksAt(line, at);
       let close = -1;
-      for (let scan = text.indexOf("`", at + run); scan !== -1; scan = text.indexOf("`", scan + ticksAt(text, scan))) {
-        if (ticksAt(text, scan) === run) {
+      for (let scan = line.indexOf("`", at + run); scan !== -1; scan = line.indexOf("`", scan + ticksAt(line, scan))) {
+        if (ticksAt(line, scan) === run) {
           close = scan;
           break;
         }
       }
-      const end = close === -1 ? at + run : close + run;
-      out += text.slice(at, end);
-      at = end;
-    } else if (text[at] === "<" && autolinkAt(text, at)) {
-      const link = autolinkAt(text, at);
-      out += text.slice(at, at + link);
-      at += link;
-    } else if (text.startsWith("![", at)) {
-      out += "!\\[";
-      at += 2;
-    } else {
-      out += text[at];
-      at += 1;
-    }
+      if (close === -1) {
+        loose = true;
+        at += run;
+      } else take(at, close + run);
+    } else if (line[at] === "<" && autolinkAt(line, at)) take(at, at + autolinkAt(line, at));
+    else at += 1;
   }
-  return out;
+  if (line.length > from) parts.push({ span: false, text: line.slice(from) });
+  return { parts, loose };
+}
+
+const QUOTED = /^ {0,3}(?:> ?)*/;
+
+function escapeBlock(block) {
+  let dirty = block.some((line) => line.includes("|"));
+  return block.map((line) => {
+    const { parts, loose } = spansOf(line);
+    const shown = parts.map((part, at) => {
+      if (part.span) {
+        const kept = !dirty && !(part.text[0] === "<" && part.text.includes("`"));
+        dirty ||= !kept;
+        return kept ? part.text : escapeText(part.text);
+      }
+      dirty ||= /[[\]<>]/.test(at ? part.text : part.text.replace(QUOTED, ""));
+      return escapeText(part.text);
+    }).join("");
+    dirty ||= loose;
+    return shown;
+  });
 }
 
 function fenceAt(fence, line) {
@@ -101,11 +121,24 @@ function fenceAt(fence, line) {
 export function inert(markdown) {
   if (typeof markdown !== "string") return "";
   let fence = null;
-  return markdown.split("\n").map((line) => {
+  const lines = markdown.split("\n").map((line) => {
     const at = fenceAt(fence, line);
     fence = at.fence;
-    return at.code ? line : escapeImages(line);
-  }).join("\n");
+    return { line, code: at.code };
+  });
+  const out = [];
+  for (let at = 0; at < lines.length;) {
+    if (lines[at].code || !lines[at].line.trim()) {
+      out.push(lines[at].line);
+      at += 1;
+      continue;
+    }
+    let end = at;
+    while (end < lines.length && !lines[end].code && lines[end].line.trim()) end += 1;
+    out.push(...escapeBlock(lines.slice(at, end).map((each) => each.line)));
+    at = end;
+  }
+  return out.join("\n");
 }
 
 const PUNCTUATION = /[!-/:-@[-`{-~]/g;

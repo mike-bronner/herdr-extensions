@@ -57,6 +57,35 @@ test("inert leaves an autolink as it is, and still turns an image after one or a
   assert.equal(inert("<a ![x](https://e/a.png)>"), "<a !\\[x](https://e/a.png)>", "no scheme starts no autolink");
 });
 
+test("inert keeps no code span or autolink as written where the parser may not open it, so the image after it stays text", () => {
+  const live = /(^|[^\\])!\[/;
+  const routes = [
+    "[a](x<ab:)![i](https://e/a.png)>",
+    '[a](x "<ab:")![i](https://e/a.png)>',
+    "|a|b|\n|-|-|\n|<https://a.test/|![i](https://e/a.png)>|",
+    "[a](x`)![i](https://e/a.png)`",
+    "|a|b|\n|-|-|\n|`|![i](https://e/a.png)`|",
+    "<ab:`> ![x](https://e/a.png) `",
+    "a | b\n`x|![i](https://e/a.png)`",
+    "a `b\nc` ![i](https://e/a.png) `d`",
+    "# a `b\n`![i](https://e/a.png)`",
+    "[r]: <ab:`> `![i](https://e/a.png)`",
+    "[a](<x`>)![i](https://e/a.png)`",
+    "[a\nb](x<ab:)![i](https://e/a.png)>",
+    '<span title="`">![i](https://e/a.png)`',
+    "> [a](x`)![i](https://e/a.png)`",
+  ];
+  for (const text of routes) assert.doesNotMatch(inert(text), live, JSON.stringify(text));
+  assert.equal(inert("[a](u) `![x](y)`"), "[a](u) `!\\[x](y)`", "after a link, code that holds an image takes a backslash");
+});
+
+test("inert keeps code and autolinks as written in ordinary text, quoted text and paragraphs after a blank line", () => {
+  assert.equal(inert("> Use `![x](y)` here"), "> Use `![x](y)` here");
+  assert.equal(inert("See <https://a.test/?q=![1]> and `![x](y)`"), "See <https://a.test/?q=![1]> and `![x](y)`");
+  assert.equal(inert("[a](x`)\n\n`![x](y)`"), "[a](x`)\n\n`![x](y)`");
+  assert.equal(inert("a | b\n```\nc\n```\n`![x](y)`"), "a | b\n```\nc\n```\n`![x](y)`");
+});
+
 test("inert opens no backtick fence whose info string holds a backtick", () => {
   assert.equal(inert("```x`\n![x](https://e/a.png)"), "```x`\n!\\[x](https://e/a.png)");
   assert.equal(inert("~~~x`\n![x](y)\n~~~"), "~~~x`\n![x](y)\n~~~", "a tilde fence may hold a backtick");

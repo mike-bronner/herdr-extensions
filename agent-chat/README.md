@@ -163,7 +163,12 @@ that contract.
   - A Markdown image on a line of its own shows when it points at a PNG,
     JPEG, GIF, WebP or SVG file on this computer. The path can be absolute,
     `~/`, `file://`, or relative to the session's folder. The pane never
-    loads an image from the network.
+    loads an image from the network. Inline code and `<…>` links show
+    as written, except in two places, where an image's `![` inside them
+    shows as `!\[`. One is a paragraph that holds a `|`, which a table
+    could split. The other is anywhere after a `[`, `]`, `<`, `>` or an
+    unclosed backtick in the same paragraph. So a parser that reads the
+    paragraph another way still finds no image there.
   - A prompt that names an image file by its absolute path shows a
     thumbnail of that file under the prompt's text, which stays as typed.
     The path can be in quotes or bare, with spaces in the name, or with
