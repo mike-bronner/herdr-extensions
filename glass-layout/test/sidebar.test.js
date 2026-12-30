@@ -12000,8 +12000,8 @@ test("a further page that gh exits 1 on, whose only errors touch the approval re
 
 test("the search, a further page and the details query ask for the base branch's approval and check requirements and who can push in the queries they already make", () => {
   for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
-    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \}/);
-    assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
+    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \}/);
+    assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
   }
   assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{/g).length, 2);
@@ -12394,7 +12394,7 @@ test("a failing check that is not a test and that neither the base branch nor th
 });
 
 test("a failing check that the base branch or the default branch requires, through classic protection, the update rule or a ruleset, shows as a failure, keeps Mike's own card in Idle and keeps an approval from ready to merge", () => {
-  const classic = { requiresApprovingReviews: false, requiresStatusChecks: true, requiredStatusCheckContexts: ["codecov/patch"] };
+  const classic = { requiresApprovingReviews: false, requiresStatusChecks: true, requiredStatusCheckContexts: ["codecov/patch"], requiresDeployments: false };
   const update = (contexts) => ({ base: { refUpdateRule: { requiredApprovingReviewCount: null, requiredStatusCheckContexts: contexts } } });
   const cases = [
     ["base classic", { classic }],
@@ -12424,8 +12424,9 @@ test("a failing check that the base branch or the default branch requires, throu
 test("a failing check whose own name or workflow's name holds a test word stays a failure even when no branch requires it, and a word that only contains one does not count", () => {
   const shown = (check) => shownChecks(viaSearch(gated([check, CODECOV("codecov/patch")])));
   assert.equal(shown(PEST()), "failing");
-  for (const name of ["test", "Unit Tests", "unit_tests", "phpUnit", "PHPUnit", "pytest", "e2e-suite", "Jest", "Feature specs", "Integration", "testsuite"]) {
+  for (const name of ["test", "Unit Tests", "unit_tests", "phpUnit", "PHPUnit", "PHPunit", "phpunit8", "E2E", "Run E2E", "frontendTests", "APITests", "pytest", "e2e-suite", "Jest", "Feature specs", "Integration", "testsuite"]) {
     assert.equal(shown(namedRun(name, "FAILURE", ranAt(5))), "failing", name);
+    assert.equal(shown(namedRun("build", "FAILURE", ranAt(5), { workflowName: name })), "failing", `workflow ${name}`);
   }
   assert.equal(shown(namedRun("lint", "FAILURE", ranAt(5), { workflowName: "Tests" })), "failing", "workflow named Tests");
   assert.equal(shown(CODECOV("ci/tests")), "failing", "a status named for tests");
@@ -12501,6 +12502,53 @@ test("a check listed in waiting_ignores_checks stays out of the section choice w
   assert.equal(placeIgnoring({ ...required, ...READY }, WEB_LIST), "waiting");
   assert.equal(shownChecks(required), "failing");
   assert.notEqual(reasonOf({ ...required, review: "approved", conflicts: false }, []), "ready");
+});
+
+const DECISIONCLOUD = { rules: ["NON_FAST_FORWARD", "FILE_EXTENSION_RESTRICTION", "FILE_PATH_RESTRICTION", "COMMIT_MESSAGE_PATTERN", "DELETION"].map((type) => ({ type, parameters: type === "NON_FAST_FORWARD" || type === "DELETION" ? null : {} }))
+  .concat([{ type: "PULL_REQUEST", parameters: { requiredApprovingReviewCount: 1 } }, { type: "WORKFLOWS", parameters: { workflows: [] } }]) };
+
+test("a pull request shaped like 22359 under decisioncloud's rule types warns on both the search and the details route", () => {
+  for (const [route, read] of ROUTES) {
+    const pr = pulled(read, LIKE_22359, { ...DECISIONCLOUD, trunk: DECISIONCLOUD });
+    assert.deepEqual([pr.mustPass, shownChecks(pr)], [[], "warning"], route);
+    assert.equal(placedVia(read, LIKE_22359, { ...DECISIONCLOUD, trunk: DECISIONCLOUD }), "waiting", route);
+  }
+});
+
+test("required deployments, a rule type the sidebar does not know, and rule parameters or update rule contexts of the wrong shape show the failure icon and keep the card in Idle", () => {
+  const node = gated(LIKE_22359);
+  const cases = [
+    ["required deployments", { rules: [{ type: "REQUIRED_DEPLOYMENTS", parameters: {} }] }],
+    ["a rule type GitHub adds later", { rules: [{ type: "SOMETHING_NEW", parameters: {} }] }],
+    ["a rule with no type", { rules: [{ parameters: {} }] }],
+    ["classic requires deployments", { classic: { requiresApprovingReviews: false, requiresStatusChecks: false, requiresDeployments: true } }],
+    ["a required checks rule with null parameters", { rules: [{ type: "REQUIRED_STATUS_CHECKS", parameters: null }] }],
+  ];
+  for (const [route, read] of ROUTES) {
+    for (const [name, rules] of cases) {
+      assert.deepEqual([pulled(read, LIKE_22359, rules).mustPass, shownChecks(pulled(read, LIKE_22359, rules))], [null, "failing"], `${route} ${name}`);
+      assert.equal(placedVia(read, LIKE_22359, rules), "idle", `${route} ${name}`);
+    }
+    for (const update of [{ requiredApprovingReviewCount: null }, { requiredApprovingReviewCount: null, requiredStatusCheckContexts: "run-checks" }]) {
+      const pr = read({ ...node, baseRef: { ...node.baseRef, refUpdateRule: update } });
+      assert.deepEqual([pr.mustPass, shownChecks(pr)], [null, "failing"], `${route} ${JSON.stringify(update)}`);
+    }
+  }
+});
+
+test("a red check with no name beside requirements that name no check shows the failure icon and keeps the card in Idle", () => {
+  for (const [route, read] of ROUTES) {
+    const pr = pulled(read, [run_("FAILURE"), ...LIKE_22359]);
+    assert.deepEqual([pr.mustPass, shownChecks(pr)], [[], "failing"], route);
+    assert.equal(placedVia(read, [run_("FAILURE"), ...LIKE_22359]), "idle", route);
+  }
+});
+
+test("a branch read that saw the PEST suite still running, joined to a details answer with it red beside Codecov, shows the failure icon and keeps the card in Idle", () => {
+  const branch = branchOf([{ ...PEST(null), status: "IN_PROGRESS" }, CODECOV("codecov/patch", "SUCCESS")]);
+  const joined = withFacts(branch, viaDetails(gated([PEST(), CODECOV("codecov/patch")])));
+  assert.deepEqual([joined.testChecks, shownChecks(joined)], [["Testing / PEST Tests (Feature)"], "failing"]);
+  assert.equal(placeIgnoring({ ...joined, ...READY }, {}), "idle");
 });
 
 test("in the sidebar, a pull request shaped like 22359 shows the warning icon with its own spoken label and sits under Waiting on others in the list and the hover overlay, and a required failure there shows the failure icon in Idle", async () => {

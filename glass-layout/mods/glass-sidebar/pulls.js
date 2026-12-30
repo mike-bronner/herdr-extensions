@@ -16,7 +16,7 @@ const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,auth
 const REVIEWS = "latestReviews(first: 20) { totalCount nodes { author { login } state } } latestOpinionatedReviews(first: 20) { totalCount nodes { author { login } state } } ";
 const REQUESTS = "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } ";
 const COMMITS = "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
-const RULES = "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts } refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts } "
+const RULES = "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments } refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts } "
   + "rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } ... on WorkflowsParameters { workflows { path } } } } } ";
 const GATE = `baseRef { ${RULES}} repository { defaultBranchRef { ${RULES}} trunk: defaultBranchRef { name } } `
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
@@ -82,8 +82,9 @@ export function checksOf(rollup, whole = true) {
 
 const nameOf = c => (status(c) ? named(c.context) : named(c?.name)) ?? "";
 const TESTY = /^(test|e2e)|^(py|unit|vi|mini|php|ui)tests?$|^(specs?|pest|phpunit|phpspec|rspec|jest|mocha|jasmine|karma|cypress|playwright|dusk|behat|codeception|junit|xunit|nunit|unit|integration|acceptance|regression|smoke)$/;
-const wordsOf = text => (named(text) ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
-const testOf = c => [nameOf(c), status(c) ? null : runOf(c)?.workflow?.name ?? c?.workflowName].some(text => wordsOf(text).some(word => TESTY.test(word)));
+const split = text => text.toLowerCase().split(/[^a-z0-9]+/);
+const wordsOf = text => { const plain = named(text) ?? ""; return [...split(plain), ...split(plain.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2"))]; };
+const testOf = c => [nameOf(c), status(c) ? null : runOf(c)?.workflow?.name ?? c?.workflowName].some(text => wordsOf(text).some(word => TESTY.test(word) || TESTY.test(word.replace(/\d+$/, ""))));
 export function failuresOf(rollup, whole = true) {
   if (!Array.isArray(rollup)) return { failedChecks: null, testChecks: null, otherChecks: null };
   const runs = latestOf(rollup), rest = runs.filter(c => !failed(c)), failures = runs.filter(failed);
@@ -122,16 +123,18 @@ const quorumOf = (node, broken) => {
   return objects(node.pushers) ? node.pushers.nodes.filter(r => r.state === "APPROVED" && r.authorCanPushToRepository === true).length >= required : null;
 };
 const contexts = list => Array.isArray(list) && list.every(named) ? list : null;
-const classicChecks = rule => rule === null || rule?.requiresStatusChecks === false ? [] : rule?.requiresStatusChecks === true ? contexts(rule.requiredStatusCheckContexts) : null;
+const classicChecks = rule => rule === null ? [] : rule?.requiresDeployments !== false ? null : rule.requiresStatusChecks === false ? [] : rule.requiresStatusChecks === true ? contexts(rule.requiredStatusCheckContexts) : null;
 const updateChecks = rule => rule === null || rule && typeof rule === "object" && rule.requiredStatusCheckContexts === null ? [] : contexts(rule?.requiredStatusCheckContexts);
 const RULED = {
   REQUIRED_STATUS_CHECKS: p => Array.isArray(p?.requiredStatusChecks) ? contexts(p.requiredStatusChecks.map(c => c?.context)) : null,
   WORKFLOWS: p => Array.isArray(p?.workflows) && !p.workflows.length ? [] : null,
-  CODE_SCANNING: () => null,
 };
+const NO_CHECKS = new Set(["CREATION", "UPDATE", "DELETION", "REQUIRED_LINEAR_HISTORY", "MERGE_QUEUE", "REQUIRED_REVIEW_THREAD_RESOLUTION", "REQUIRED_SIGNATURES", "PULL_REQUEST", "NON_FAST_FORWARD", "AUTHORIZATION", "TAG", "MERGE_QUEUE_LOCKED_REF", "LOCK_BRANCH", "MAX_REF_UPDATES",
+  "COMMIT_MESSAGE_PATTERN", "COMMIT_AUTHOR_EMAIL_PATTERN", "COMMITTER_EMAIL_PATTERN", "BRANCH_NAME_PATTERN", "TAG_NAME_PATTERN", "WORKFLOW_UPDATES", "COPILOT_CODE_REVIEW", "FILE_PATH_RESTRICTION", "MAX_FILE_PATH_LENGTH", "FILE_EXTENSION_RESTRICTION", "MAX_FILE_SIZE"]);
+const ruleChecks = r => Object.hasOwn(RULED, r.type ?? "") ? RULED[r.type](r.parameters) : NO_CHECKS.has(r.type) ? [] : null;
 const mustPassAt = ref => {
   if (!objects(ref?.rules)) return null;
-  const lists = [classicChecks(ref.branchProtectionRule), updateChecks(ref.refUpdateRule), ...ref.rules.nodes.map(r => Object.hasOwn(RULED, r.type ?? "") ? RULED[r.type](r.parameters) : [])];
+  const lists = [classicChecks(ref.branchProtectionRule), updateChecks(ref.refUpdateRule), ...ref.rules.nodes.map(ruleChecks)];
   return lists.includes(null) ? null : lists.flat();
 };
 const mustPassOf = (node, broken) => {
