@@ -113,7 +113,7 @@ const BOARD_TONES = {
 };
 const ISSUE_STATE = { open: ["open", "GREEN"], completed: ["closed as completed", "PURPLE"], not_planned: ["closed as not planned", "GRAY"], duplicate: ["closed as duplicate", "GRAY"] };
 const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1, STEP = RING_BOX - OVERLAP, TIGHTEST = 3;
-const MARK = 13, DIGIT = 6.5, SIGN = 6.7, SPACE = 2.8, PILL_PAD = 5, COUNT = 16, COUNT_PAD = 6, ISSUE_PAD = 4, ISSUE_ICON = 9, ISSUE_GAP = 3;
+const MARK = 13, DIGIT = 6.5, SIGN = 6.7, SPACE = 2.8, PILL_PAD = 5, COUNT = 16, COUNT_PAD = 6, ISSUE_PAD = 4, BADGE_ICON = 9, BADGE_GAP = 3;
 const PHOTO = RING_BOX - 2 * (STATUS_RING + PHOTO_GAP);
 const tones = t => TONES[dark(grounded(t).background) ? "dark" : "light"];
 export const ringTone = (t, r) => tones(t)[r.addressed ? "addressed" : r.state];
@@ -128,16 +128,16 @@ export function initials(name) {
 
 const faceFill = (t, name) => markFill(t, PALETTE[[...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % PALETTE.length]);
 
-const pillText = (pr, more) => more ? `#${pr.number} +${more}` : `#${pr.number}`;
+const pillText = (pr, more) => more ? `${pr.number} +${more}` : String(pr.number);
 const textWidth = text => [...text].reduce((sum, c) => sum + (c === " " ? SPACE : /\d/.test(c) ? DIGIT : SIGN), 0);
-export const pillWidth = (pr, more = 0) => 2 * PILL_PAD + textWidth(pillText(pr, more));
-export const issueWidth = issue => 2 * (ISSUE_PAD + HAIRLINE) + ISSUE_ICON + ISSUE_GAP + textWidth(`#${issue.number}`);
+export const pillWidth = (pr, more = 0) => 2 * PILL_PAD + BADGE_ICON + BADGE_GAP + textWidth(pillText(pr, more));
+export const issueWidth = issue => 2 * (ISSUE_PAD + HAIRLINE) + BADGE_ICON + BADGE_GAP + textWidth(String(issue.number));
 export const MARK_WIDTH = MARK;
 
 export function prPill(t, pr, id, more = 0) {
   const color = pr.draft ? t.dim : t.ansi2;
-  return div().id(id).flex_none().px(PILL_PAD).rounded(8).bg(color).text_size(10).font_semibold().text_color(t.background)
-    .accessibility_label(prLabel(pr)).child(pillText(pr, more));
+  return h_flex().id(id).flex_none().gap(BADGE_GAP).px(PILL_PAD).rounded(8).bg(color).items_center().text_size(10).font_semibold().text_color(t.background)
+    .accessibility_label(prLabel(pr)).child(svg(`mods/glass-sidebar/${pr.draft ? "git-pull-request-draft" : "git-pull-request"}.svg`).size(BADGE_ICON).flex_none()).child(pillText(pr, more));
 }
 
 export const countPill = (t, n) => (String(n).length > 1 ? h_flex().px(COUNT_PAD) : h_flex().w(COUNT)).h(COUNT).flex_none().rounded_full().bg(t.dim).items_center().justify_center()
@@ -150,8 +150,8 @@ const issueTone = (t, issue) => {
 
 export function issueBadge(t, issue, id) {
   const fill = issueTone(t, issue);
-  return h_flex().id(id).relative().flex_none().gap(ISSUE_GAP).px(ISSUE_PAD + HAIRLINE).rounded(8).when(Boolean(fill), el => el.bg(fill)).items_center().text_size(10).font_semibold().text_color(fill ? markInk(fill) : t.dim)
-    .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(ISSUE_ICON).flex_none()).child(`#${issue.number}`)
+  return h_flex().id(id).relative().flex_none().gap(BADGE_GAP).px(ISSUE_PAD + HAIRLINE).rounded(8).when(Boolean(fill), el => el.bg(fill)).items_center().text_size(10).font_semibold().text_color(fill ? markInk(fill) : t.dim)
+    .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(BADGE_ICON).flex_none()).child(String(issue.number))
     .child(div().id(`${id}-line`).absolute().top(0).left(0).size_full().rounded(8).border(HAIRLINE).border_color(fill ?? t.border));
 }
 

@@ -70,7 +70,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip, prPill, pillWidth, issueWidth } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -6586,12 +6586,71 @@ test("a card whose pull request closes an issue shows a badge with the issue's n
   await tick();
   draw(view);
   const id = `${CARD}-issue`;
-  assert.deepEqual(textsIn(globalThis.logs.get(id)), ["#5"]);
+  assert.deepEqual(textsIn(globalThis.logs.get(id)), ["5"]);
   assert.deepEqual(cardLines(id), ["Closes issue #5 in acme/web", OPEN_TIP]);
   assert.ok(!globalThis.ids.includes(`${id}-title`) && !globalThis.tips.has(id));
   assert.equal(globalThis.labels.get(id), "Closes issue #5");
   assert.ok(globalThis.labels.get(CARD).includes("closes issue #5"));
   assert.ok(holds(rowsOf(CARD)[2], id) && !holds(rowsOf(CARD)[1], id) && holds(rowsOf(CARD)[1], `${CARD}-author`));
+});
+
+const badgeParts = (log) => log.filter(([k]) => k === "child").map(([, a]) => (typeof a === "string" ? a : logOf(a)[0][0] === "svg" ? logOf(a)[0][1] : null)).filter((part) => part !== null);
+const PR_ICON = "mods/glass-sidebar/git-pull-request.svg", DRAFT_ICON = "mods/glass-sidebar/git-pull-request-draft.svg";
+
+test("the PR badge shows GitHub's pull request icon before the number for a ready pull request and the draft icon for a draft, and neither badge writes a #, in the open list, the hover overlay and the rail", async () => {
+  for (const icon of [PR_ICON, DRAFT_ICON]) assert.ok(existsSync(new URL(`../${icon}`, import.meta.url)), icon);
+  assert.match(readFileSync(new URL("../mods/glass-sidebar/LICENSE-Octicons.txt", import.meta.url), "utf8"), /MIT License[\s\S]*GitHub/);
+  for (const [draft, icon] of [[false, PR_ICON], [true, DRAFT_ICON]]) {
+    prs.feature = [open(412, { isDraft: draft, closingIssuesReferences: [issue(5)] })];
+    for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+      shownLayout = layoutOf();
+      const { view, tick } = await mounted();
+      await tick();
+      draw(view);
+      assert.deepEqual(badgeParts(globalThis.logs.get(`${CARD}-pr`)), [icon, "412"], `${place} draft ${draft}`);
+      assert.deepEqual(badgeParts(globalThis.logs.get(`${CARD}-issue`)), ["mods/glass-sidebar/circle-dot.svg", "5"], `${place} draft ${draft}`);
+      assert.match(globalThis.labels.get(`${CARD}-pr`), /#412/, place);
+      assert.match(globalThis.labels.get(`${CARD}-issue`), /#5/, place);
+    }
+    shownLayout = tree();
+    const { view, tick } = await mount();
+    await tick();
+    shownLayout = tree(RAIL);
+    draw(view);
+    assert.deepEqual(badgeParts(globalThis.logs.get("rail-pr-space:s2-pr")), [icon, "412"], `the rail draft ${draft}`);
+  }
+  shownLayout = tree();
+});
+
+test("the PR badge and the issue badge draw their icon at one size with one space before the number, in one text size and padding, set no height of their own, and reserve the same width for the same number", () => {
+  Object.assign(globalThis, { ids: [], texts: [], labels: new Map(), tips: new Map(), logs: new Map() });
+  const t = fullTheme("light");
+  const look = (log) => ({
+    root: ["gap", "px", "py", "h", "size", "border", "text_size", "items_center"].map((k) => log.filter(([n]) => n === k).map(([, ...a]) => a)),
+    icon: kids(log).filter((kid) => kid[0][0] === "svg").map((kid) => kid.filter(([n]) => n !== "svg")),
+  });
+  issueBadge(t, { ...issue(99), state: "open" }, "issue");
+  const badge = look(globalThis.logs.get("issue"));
+  assert.deepEqual([badge.root[2], badge.root[3], badge.root[4], badge.root[5]], [[], [], [], []]);
+  for (const draft of [false, true]) {
+    prPill(t, { number: 99, draft }, `pr-${draft}`);
+    assert.deepEqual(look(globalThis.logs.get(`pr-${draft}`)), badge, `draft ${draft}`);
+  }
+  for (const number of [7, 99, 412, 12345]) assert.equal(pillWidth({ number }), issueWidth({ number }), String(number));
+  assert.ok(pillWidth({ number: 412 }, 1) > pillWidth({ number: 412 }));
+});
+
+test("on both Glass themes the PR badge's icon and number pass 4.5:1 on its fill, ready and draft", () => {
+  Object.assign(globalThis, { ids: [], texts: [], labels: new Map(), tips: new Map(), logs: new Map() });
+  for (const name of ["light", "dark"]) {
+    const t = fullTheme(name);
+    for (const draft of [false, true]) {
+      prPill(t, { number: 412, draft }, `${name}-${draft}`);
+      const seen = painted(globalThis.logs.get(`${name}-${draft}`), t.surface);
+      assert.ok(seen.texts.length && seen.marks.length, `${name} draft ${draft}`);
+      for (const [ink, ground] of [...seen.texts, ...seen.marks]) assert.ok(contrast(ink, ground) >= 4.5, `${name} draft ${draft}: ${ink} on ${ground} is ${contrast(ink, ground).toFixed(2)}:1`);
+    }
+  }
 });
 
 test("on a full card the issue badge sits right after the PR badge and before every mark on the pull request row, not on the branch row, and each of six reviewer faces keeps its ring and tooltip, in the open list and the hover overlay", async () => {
