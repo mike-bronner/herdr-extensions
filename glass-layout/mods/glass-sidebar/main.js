@@ -1288,7 +1288,7 @@ export default class GlassSidebar extends View {
     return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border)
       .child(v_flex().items_center().gap(2).py(2).rounded(7).when(card.rows.some(r => r.selected), el => el.bg(t.selected))
         .child(projectMark(t, card.mark, colors[card.mark.space], 14))
-        .child(prPill(t, card.pr, `rail-pr-${card.key}-pr`, card.extra.length)))
+        .child(prPill(t, card.pr, `rail-pr-${card.key}-pr`, card.extra.length, true)))
       .when(Boolean(mark), el => el.child(div().id(`rail-pr-mark-${card.key}`).absolute().top(-3).right(-3).child(mark)));
   }
 

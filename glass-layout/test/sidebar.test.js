@@ -6629,7 +6629,7 @@ test("the PR badge shows GitHub's pull request icon before the number for a read
   shownLayout = tree();
 });
 
-test("the PR badge and the issue badge draw their icon at one size with one space before the number, in one text size and padding, set no height of their own, and reserve the same width for the same number", () => {
+test("the PR badge and the issue badge draw their icon at one size with one space before the number, in one text size and padding, and each reserves its side padding, gap, icon and number", () => {
   Object.assign(globalThis, { ids: [], texts: [], labels: new Map(), tips: new Map(), logs: new Map() });
   const t = fullTheme("light");
   const look = (log) => ({
@@ -6638,13 +6638,43 @@ test("the PR badge and the issue badge draw their icon at one size with one spac
   });
   issueBadge(t, { ...issue(99), state: "open" }, "issue");
   const badge = look(globalThis.logs.get("issue"));
-  assert.deepEqual([badge.root[2], badge.root[3], badge.root[4], badge.root[5]], [[], [], [], []]);
   for (const draft of [false, true]) {
     prPill(t, { number: 99, draft }, `pr-${draft}`);
     assert.deepEqual(look(globalThis.logs.get(`pr-${draft}`)), badge, `draft ${draft}`);
   }
-  for (const number of [7, 99, 412, 12345]) assert.equal(pillWidth({ number }), issueWidth({ number }), String(number));
+  const digit = pillWidth({ number: 10 }) - pillWidth({ number: 1 });
+  assert.ok(digit > 0);
+  for (const [width, log] of [[pillWidth, globalThis.logs.get("pr-false")], [issueWidth, globalThis.logs.get("issue")]]) {
+    const icon = kids(log).find((kid) => kid[0][0] === "svg");
+    for (const number of [7, 99, 412, 12345]) assert.equal(width({ number }), 2 * call(log, "px") + call(log, "gap") + call(icon, "size") + String(number).length * digit, `${width.name} ${number}`);
+  }
   assert.ok(pillWidth({ number: 412 }, 1) > pillWidth({ number: 412 }));
+});
+
+const tileOf = (log, id) => (log.some(([k]) => k === "w") && holds(log, id) ? log : kids(log).map((kid) => tileOf(kid, id)).find(Boolean));
+
+test("in the rail the PR pill stacks its icon above the number, so it is no wider than the number and a # sign would make it, and a pill of one or two digits fits inside its tile", async () => {
+  prs.feature = [open(42)];
+  shownLayout = tree();
+  const { view, tick } = await mount();
+  await tick();
+  shownLayout = tree(RAIL);
+  draw(view);
+  const id = "rail-pr-space:s2-pr", pill = globalThis.logs.get(id), tile = tileOf(globalThis.logs.get("rail-pr-space:s2"), id);
+  assert.equal(pill[0][0], "v_flex");
+  assert.deepEqual(badgeParts(pill), [PR_ICON, "42"]);
+  const inside = call(tile, "w") - 2 * call(tile, "p") - (tile.some(([k]) => k === "border_1") ? 2 : 0);
+  const pad = call(pill, "px"), icon = call(kids(pill).find((kid) => kid[0][0] === "svg"), "size");
+  const digit = pillWidth({ number: 10 }) - pillWidth({ number: 1 });
+  shownLayout = tree();
+  for (const number of [7, 42, 412, 12345]) {
+    for (const more of [0, 1]) {
+      const text = String(number).length * digit + pillWidth({ number }, more) - pillWidth({ number });
+      const width = 2 * pad + Math.max(icon, text);
+      assert.ok(width <= 2 * pad + digit + text, `${number} +${more}`);
+      if (String(number).length <= 2 && !more) assert.ok(width <= inside, `${number}: ${width} in ${inside}`);
+    }
+  }
 });
 
 test("on both Glass themes the PR badge's icon and number pass 4.5:1 on its fill, ready and draft", () => {
@@ -11260,7 +11290,7 @@ test("a space holding two pull requests shows the lead pane's on its card with a
   const pill = textsIn(globalThis.logs.get(`${CARD}-pr`)).join("");
   assert.match(pill, /412/);
   assert.match(pill, /\+1/);
-  assert.doesNotMatch(pill, /413|\+2/);
+  assert.doesNotMatch(pill, /413|\+2|#/);
   const label = globalThis.labels.get(CARD);
   assert.match(label, /#412/);
   assert.match(label, /1 more/);
@@ -11270,6 +11300,7 @@ test("a space holding two pull requests shows the lead pane's on its card with a
   shownLayout = tree(RAIL);
   draw(view);
   assert.match(textsIn(globalThis.logs.get("rail-pr-space:s2-pr")).join(""), /\+1/);
+  assert.doesNotMatch(textsIn(globalThis.logs.get("rail-pr-space:s2-pr")).join(""), /#/);
   assert.equal(globalThis.labels.get("rail-pr-space:s2"), label);
   shownLayout = tree();
   livePanes = livePanes.filter((p) => !["p8", "p9"].includes(p.pane));

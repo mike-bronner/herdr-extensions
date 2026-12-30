@@ -134,9 +134,9 @@ export const pillWidth = (pr, more = 0) => 2 * PILL_PAD + BADGE_ICON + BADGE_GAP
 export const issueWidth = issue => 2 * (ISSUE_PAD + HAIRLINE) + BADGE_ICON + BADGE_GAP + textWidth(String(issue.number));
 export const MARK_WIDTH = MARK;
 
-export function prPill(t, pr, id, more = 0) {
+export function prPill(t, pr, id, more = 0, stacked = false) {
   const color = pr.draft ? t.dim : t.ansi2;
-  return h_flex().id(id).flex_none().gap(BADGE_GAP).px(PILL_PAD).rounded(8).bg(color).items_center().text_size(10).font_semibold().text_color(t.background)
+  return (stacked ? v_flex().gap(1) : h_flex().gap(BADGE_GAP)).id(id).flex_none().px(PILL_PAD).rounded(8).bg(color).items_center().text_size(10).font_semibold().text_color(t.background)
     .accessibility_label(prLabel(pr)).child(svg(`mods/glass-sidebar/${pr.draft ? "git-pull-request-draft" : "git-pull-request"}.svg`).size(BADGE_ICON).flex_none()).child(pillText(pr, more));
 }
 
