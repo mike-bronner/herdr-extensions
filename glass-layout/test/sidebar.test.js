@@ -14142,7 +14142,13 @@ const ISSUE_99 = "https://github.com/acme/shop/issues/99";
 const board = (name, color, title = "Code Commandos", extra = {}) => ({ updatedAt: new Date(NOW - 3600000).toISOString(), project: { title, closed: false }, status: { __typename: "ProjectV2ItemFieldSingleSelectValue", name, color }, ...extra });
 const boards = (...items) => ({ totalCount: items.length, nodes: items });
 const linkedNode = (extra = {}, number = 99) => ({ totalCount: 1, nodes: [{ number, url: `https://github.com/acme/shop/issues/${number}`, state: "OPEN", stateReason: null, ...extra }] });
-const linkedRead = (linked, errors) => readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread(false), linked } }, ...(errors && { errors }) }), [{ url: SHOP_412 }])[SHOP_412];
+const issueParts = (list) => {
+  const one = list?.nodes?.[0];
+  if (!one || typeof one !== "object" || !Object.hasOwn(one, "projectItems")) return { linked: list };
+  const { projectItems, ...rest } = one;
+  return { linked: { ...list, nodes: [rest] }, boards: { totalCount: 1, nodes: [{ number: one.number, url: one.url, projectItems }] } };
+};
+const linkedRead = (linked, errors, extra = {}) => readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread(false), ...issueParts(linked), ...extra } }, ...(errors && { errors }) }), [{ url: SHOP_412 }])[SHOP_412];
 
 test("readDetails reads the linked issue's status on its project board with the board's name and color, and its open or closed state", () => {
   assert.deepEqual(linkedRead(linkedNode({ projectItems: boards(board("In Review", "PINK")) })).linked, { number: 99, url: ISSUE_99, state: "open", status: { name: "In Review", color: "PINK", board: "Code Commandos" } });
@@ -14159,6 +14165,8 @@ test("an issue on several boards takes the status of the board where its card mo
   for (const items of [[older, newer], [newer, older]]) assert.equal(linkedRead(linkedNode({ projectItems: boards(...items) })).linked.status.board, "Zulu");
   const tieA = board("Done", "PURPLE", "Alpha"), tieB = board("Blocked", "RED", "Beta");
   for (const items of [[tieA, tieB], [tieB, tieA]]) assert.deepEqual(linkedRead(linkedNode({ projectItems: boards(...items) })).linked.status, { name: "Done", color: "PURPLE", board: "Alpha" });
+  const twinA = board("Blocked", "RED", "Same"), twinB = board("Todo", "GRAY", "Same"), twinC = board("Blocked", "ORANGE", "Same");
+  for (const items of [[twinA, twinB, twinC], [twinB, twinC, twinA], [twinC, twinA, twinB]]) assert.deepEqual(linkedRead(linkedNode({ projectItems: boards(...items) })).linked.status, { name: "Blocked", color: "ORANGE", board: "Same" });
 });
 
 test("a board that is closed, has no status, has a status field of another kind, an unknown color or no name, or a card with no update time gives no status, the next board answers, and with none the state answers alone", () => {
@@ -14177,8 +14185,24 @@ test("a board that is closed, has no status, has a status field of another kind,
 test(`when GitHub held back boards beyond the first ${BOARDS}, or an error touches the boards, the status stays unknown and the state and every other fact still count`, () => {
   const plain = linkedRead(linkedNode({ projectItems: boards(board("In Review", "PINK")) }));
   const held = linkedRead(linkedNode({ projectItems: { totalCount: BOARDS + 1, nodes: [board("In Review", "PINK")] } }));
-  const touched = linkedRead(linkedNode({ projectItems: boards(board("In Review", "PINK")) }), [{ type: "FORBIDDEN", path: ["p0", "linked", "nodes", 0, "projectItems", "nodes", 0, "project"] }]);
+  const touched = linkedRead(linkedNode({ projectItems: boards(board("In Review", "PINK")) }), [{ type: "FORBIDDEN", path: ["p0", "boards", "nodes", 0, "projectItems", "nodes", 0, "project"] }]);
   for (const read of [held, touched]) assert.deepEqual(read, { ...plain, linked: { ...plain.linked, status: null } });
+});
+
+test("an error on the boards field itself, which GitHub answers by dropping the whole issue from the boards part, costs only the status, and the issue's state still counts from its own part", () => {
+  const plain = linkedRead(linkedNode());
+  const dropped = linkedRead(linkedNode(), [{ type: "FORBIDDEN", path: ["p0", "boards", "nodes", 0, "projectItems"] }], { boards: { totalCount: 1, nodes: [null] } });
+  assert.deepEqual(dropped, plain);
+  assert.deepEqual(dropped.linked, { number: 99, url: ISSUE_99, state: "open", status: null });
+  const other = linkedRead(linkedNode(), undefined, { boards: { totalCount: 1, nodes: [{ number: 98, url: "https://github.com/acme/shop/issues/98", projectItems: boards(board("In Review", "PINK")) }] } });
+  assert.deepEqual(other.linked, { number: 99, url: ISSUE_99, state: "open", status: null });
+});
+
+test("a status name made only of format, control or space characters counts as no status, so the fill and the words both fall back to the state, read live and saved", () => {
+  for (const name of ["\u200b", "\u202e\u200b", "\u0007", " \n "]) {
+    assert.deepEqual(linkedRead(linkedNode({ projectItems: boards(board(name, "PINK")) })).linked, { number: 99, url: ISSUE_99, state: "open", status: null }, JSON.stringify(name));
+    assert.deepEqual(detailOf({ [SHOP_412]: { linked: { number: 99, url: ISSUE_99, state: "open", status: { name, color: "PINK", board: "b" } } } }, SHOP_412).linked, { number: 99, url: ISSUE_99, state: "open", status: null }, JSON.stringify(name));
+  }
 });
 
 test("a linked issue with no accepted address, no known state and no status, or an error on its own fields, is left out of the details and every other fact still counts", () => {
@@ -14211,8 +14235,8 @@ test("the details query asks for the first linked issue's state and, unless told
     assert.equal((query.match(/ linked: closingIssuesReferences\(first: 1\) \{ nodes \{ number url state stateReason/g) ?? []).length, 2);
     assert.doesNotMatch(query, /\b(mutation|subscription)\b/i);
   }
-  assert.equal((withBoards.match(new RegExp(`projectItems\\(first: ${BOARDS}, includeArchived: false\\) \\{ totalCount nodes \\{ updatedAt project \\{ title closed \\} status: fieldValueByName\\(name: "Status"\\)`, "g")) ?? []).length, 2);
-  assert.ok(!without.includes("projectItems"));
+  assert.equal((withBoards.match(new RegExp(`boards: closingIssuesReferences\\(first: 1\\) \\{ nodes \\{ number url projectItems\\(first: ${BOARDS}, includeArchived: false\\) \\{ totalCount nodes \\{ updatedAt project \\{ title closed \\} status: fieldValueByName\\(name: "Status"\\)`, "g")) ?? []).length, 2);
+  assert.ok(!without.includes("projectItems") && !without.includes("boards:"));
 });
 
 test("a card's issue takes the read state and status only when the details name the same issue", () => {
@@ -14222,44 +14246,58 @@ test("a card's issue takes the read state and status only when the details name 
   assert.equal(withIssue(null, linked), null);
 });
 
-const refusing = (calls) => {
+const refusing = (calls, refuse = { on: true }) => {
   const real = globalThis.host.exec;
   globalThis.host.exec = async (command, args, options) => {
     if (command === "gh" && args[0] === "api" && /\bp0: node\(/.test(args[3] ?? "")) {
       calls.push(args[3].includes("projectItems"));
-      if (args[3].includes("projectItems")) return { code: 1, stdout: JSON.stringify({ errors: [{ type: "INSUFFICIENT_SCOPES", locations: [{ line: 1, column: 1 }], message: "Your token has not been granted the required scopes to execute this query. The 'projectItems' field requires one of the following scopes: ['read:project']" }] }), stderr: "" };
+      if (refuse.on && args[3].includes("projectItems")) return { code: 1, stdout: JSON.stringify({ errors: [{ type: "INSUFFICIENT_SCOPES", locations: [{ line: 1, column: 1 }], message: "Your token has not been granted the required scopes to execute this query. The 'projectItems' field requires one of the following scopes: ['read:project']" }] }), stderr: "" };
     }
     return real(command, args, options);
   };
 };
 
-test("with a login that lacks the project scope, the details query is asked once more without the boards, every card keeps its threads, behind base and the issue's state, and the boards are not asked again for an hour", async () => {
+test("with a login that lacks the project scope, the first details query is asked once more without the boards, the next group goes without them, every card in both groups keeps its threads, behind base and the issue's state, and the boards are not asked again for an hour", async () => {
   prs.feature = [open(412, { closingIssuesReferences: [issue(99)] })];
   threads.PR_412 = { ...detail([false, true], 3), linked: linkedNode() };
-  const calls = [];
-  refusing(calls);
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  threads.PR_229 = { ...detail([false], 2), linked: linkedNode({}, 77) };
+  const calls = [], refuse = { on: false };
+  refusing(calls, refuse);
   const { view, tick } = await mount();
   await tick();
+  loadMore(view, "mine");
   await tick();
-  assert.deepEqual(calls, [true, false]);
-  const { threads: open1, behind, linked, facts } = store.get(DETAILS)[SHOP_412];
-  assert.deepEqual({ open1, behind, linked, oid: facts.oid }, { open1: 1, behind: 3, linked: { number: 99, url: ISSUE_99, state: "open", status: null }, oid: "c0ffee" });
+  await tick();
+  assert.ok(store.get(DETAILS)?.[urlOf(229)], "the second group was asked before the refusal");
+  calls.length = 0;
+  refuse.on = true;
+  store.set(DETAILS, {});
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  assert.deepEqual(calls, [true, false, false]);
+  const saved = store.get(DETAILS);
+  for (const url of [SHOP_412, ...found.mine.map((pr) => pr.url)]) assert.ok(saved[url]?.facts, url);
+  const kept = (url) => { const { threads: open1, behind, linked } = saved[url]; return { open1, behind, linked }; };
+  assert.deepEqual(kept(SHOP_412), { open1: 1, behind: 3, linked: { number: 99, url: ISSUE_99, state: "open", status: null } });
+  assert.deepEqual(kept(urlOf(229)), { open1: 1, behind: 2, linked: { number: 77, url: "https://github.com/acme/shop/issues/77", state: "open", status: null } });
   draw(view);
   assert.equal(globalThis.labels.get(`${CARD}-issue`), "Closes issue #99, open");
-  for (const later of [EVERY, 2 * EVERY, SCOPE_WAIT - 1]) {
+  for (const later of [2 * EVERY, 3 * EVERY, EVERY + SCOPE_WAIT - 1]) {
     Date.now = () => NOW + later;
     await tick();
     await tick();
   }
-  assert.deepEqual(calls, [true, false, false, false, false]);
-  Date.now = () => NOW + SCOPE_WAIT + EVERY;
+  assert.deepEqual(calls.slice(3), [false, false, false, false, false, false]);
+  Date.now = () => NOW + 2 * EVERY + SCOPE_WAIT;
   await tick();
   await tick();
-  assert.deepEqual(calls.slice(5), [true, false]);
+  assert.deepEqual(calls.slice(9), [true, false, false]);
 });
 
 test("a card's issue badge names the status and its board in its tooltip and the status in its spoken label, falls back to the issue's state, and says neither while neither is known", async () => {
-  const linked = (extra) => ({ ...detail([false], 0), linked: linkedNode(extra) });
+  const linked = (extra) => ({ ...detail([false], 0), ...issueParts(linkedNode(extra)) });
   for (const [detailed, label, line] of [
     [linked({ projectItems: boards(board("In Review", "PINK")) }), "Closes issue #99, In Review", "In Review on Code Commandos"],
     [linked({}), "Closes issue #99, open", "Open"],
@@ -14267,7 +14305,7 @@ test("a card's issue badge names the status and its board in its tooltip and the
     [linked({ state: "CLOSED", stateReason: "NOT_PLANNED" }), "Closes issue #99, closed as not planned", "Closed as not planned"],
     [linked({ projectItems: boards(board(`Review\u202e\n${"x".repeat(80)}`, "PINK", `Board\u0007${"y".repeat(80)}`)) }), null, null],
     [detail([false], 0), "Closes issue #99", null],
-    [{ ...detail([false], 0), linked: linkedNode({ projectItems: boards(board("In Review", "PINK")) }, 98) }, "Closes issue #99", null],
+    [{ ...detail([false], 0), ...issueParts(linkedNode({ projectItems: boards(board("In Review", "PINK")) }, 98)) }, "Closes issue #99", null],
   ]) {
     prs.feature = [open(412, { closingIssuesReferences: [issue(99)] })];
     threads.PR_412 = detailed;

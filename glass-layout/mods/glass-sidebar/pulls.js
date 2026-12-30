@@ -38,7 +38,7 @@ const PARENT = " parent: baseRef { associatedPullRequests(states: OPEN, first: 5
 export const BOARDS = 20;
 export const COLORS = ["GRAY", "BLUE", "GREEN", "YELLOW", "ORANGE", "RED", "PINK", "PURPLE"];
 const PROJECTS = ` projectItems(first: ${BOARDS}, includeArchived: false) { totalCount nodes { updatedAt project { title closed } status: fieldValueByName(name: "Status") { __typename ... on ProjectV2ItemFieldSingleSelectValue { name color } } } }`;
-const LINKED = projects => ` linked: closingIssuesReferences(first: 1) { nodes { number url state stateReason${projects ? PROJECTS : ""} } }`;
+const LINKED = projects => ` linked: closingIssuesReferences(first: 1) { nodes { number url state stateReason } }${projects ? ` boards: closingIssuesReferences(first: 1) { nodes { number url${PROJECTS} } }` : ""}`;
 const ASK = (pr, i, seen, projects) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${addressable(pr) || detailOf(seen, pr.url).threads > 0 ? STARTERS : ""}${PARENT}${LINKED(projects)}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
 export const detailsQuery = (prs, seen = {}, projects = true) => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map((pr, i) => ASK(pr, i, seen, projects)).join(" ")} }`;
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
@@ -361,22 +361,28 @@ function parentOf(ref, pr) {
 export const ISSUE_STATES = ["open", "completed", "not_planned", "duplicate"];
 const CLOSED = { NOT_PLANNED: "not_planned", DUPLICATE: "duplicate" };
 const issueStateOf = i => i.state === "OPEN" ? "open" : i.state !== "CLOSED" ? null : Object.hasOwn(CLOSED, i.stateReason ?? "") ? CLOSED[i.stateReason] : "completed";
+const shown = text => typeof text === "string" && /[^\p{Cf}\p{Cc}\s]/u.test(text);
 function boardOf(item) {
   const s = item?.status, board = named(item?.project?.title), moved = at(item?.updatedAt);
-  return board && item.project.closed === false && s?.__typename === "ProjectV2ItemFieldSingleSelectValue" && named(s.name) && COLORS.includes(s.color) && moved !== null ? { name: s.name, color: s.color, board, moved } : null;
+  return board && item.project.closed === false && s?.__typename === "ProjectV2ItemFieldSingleSelectValue" && shown(s.name) && COLORS.includes(s.color) && moved !== null ? { name: s.name, color: s.color, board, moved } : null;
 }
+const before = (a, b) => b.moved - a.moved || (a.board < b.board ? -1 : a.board > b.board ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || (a.color < b.color ? -1 : a.color > b.color ? 1 : 0);
 function statusOf(items) {
   if (!whole(items)) return null;
-  const best = items.nodes.map(boardOf).filter(Boolean).reduce((a, b) => !a || b.moved > a.moved || (b.moved === a.moved && b.board < a.board) ? b : a, null);
-  return best && { name: best.name, color: best.color, board: best.board };
+  const best = items.nodes.map(boardOf).filter(Boolean).sort(before)[0];
+  return best ? { name: best.name, color: best.color, board: best.board } : null;
 }
-function linkedOf(list, projectsBroken) {
+const issueAt = list => {
   const i = nodes(list)[0];
-  if (!i || !Number.isInteger(i.number) || i.number <= 0 || !issueUrl(i.url, i.number)) return null;
-  const state = issueStateOf(i), status = projectsBroken ? null : statusOf(i.projectItems);
+  return i && Number.isInteger(i.number) && i.number > 0 && issueUrl(i.url, i.number) ? i : null;
+};
+function linkedOf(list, boards, boardsBroken) {
+  const i = issueAt(list), b = boardsBroken ? null : issueAt(boards);
+  if (!i) return null;
+  const state = issueStateOf(i), status = b && b.number === i.number && b.url === i.url ? statusOf(b.projectItems) : null;
   return state || status ? { number: i.number, url: i.url, state, status } : null;
 }
-const statusIn = s => s && typeof s === "object" && named(s.name) && COLORS.includes(s.color) && named(s.board) ? { name: s.name, color: s.color, board: s.board } : null;
+const statusIn = s => s && typeof s === "object" && shown(s.name) && COLORS.includes(s.color) && named(s.board) ? { name: s.name, color: s.color, board: s.board } : null;
 function linkedIn(l) {
   if (!l || typeof l !== "object" || !Number.isInteger(l.number) || l.number <= 0 || !issueUrl(l.url, l.number)) return null;
   const state = ISSUE_STATES.includes(l.state) ? l.state : null, status = statusIn(l.status);
@@ -409,8 +415,7 @@ export function readDetails(text, asked) {
     const node = data[`p${i}`], broken = brokenIn(errors, `p${i}`), threads = node?.reviewThreads, starters = node?.starters;
     if (!node || typeof node !== "object") return [];
     if (broken.has("")) return [[pr.url, { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null }]];
-    const hits = Array.isArray(errors) ? errors.filter(e => Array.isArray(e?.path) && e.path[0] === `p${i}` && e.path[1] === "linked") : [];
-    const linked = hits.some(e => !e.path.includes("projectItems")) ? null : linkedOf(node.linked, hits.length > 0);
+    const linked = broken.has("linked") ? null : linkedOf(node.linked, node.boards, broken.has("boards"));
     return [[pr.url, {
       threads: !broken.has("reviewThreads") && read(threads) ? threads.nodes.filter(t => !t.isResolved).length : null,
       behind: broken.has("headRef") ? null : count(node.headRef?.compare?.aheadBy),
