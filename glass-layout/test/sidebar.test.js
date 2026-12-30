@@ -13817,7 +13817,32 @@ test("a trial merge in a partial clone that lacks the files fetches nothing and 
   }
 });
 
-test("a trial merge in a shallow clone gives the exact count while the clone's history reaches the merge base, no count when it does not, and leaves the shallow file as it was", async () => {
+test("the remote and ref reads of a trial merge in a partial clone fetch nothing when a base branch ref points at an object the clone lacks, though the same read run in the clone fetches it", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), server = join(root, "server.git"), partial = join(root, "partial");
+  try {
+    const repo = scratchRepo(root), git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "pipe", env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } }).toString().trim();
+    execFileSync("git", ["clone", "-q", "--bare", repo.dir, server]);
+    git(server, "config", "uploadpack.allowFilter", "true");
+    execFileSync("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${server}`, partial]);
+    git(partial, "remote", "add", "github", "git@github.com:acme/web.git");
+    const blob = git(partial, "rev-parse", `${repo.head}:a.js`), ref = join(partial, ".git/refs/remotes/github/main"), packs = () => readdirSync(join(partial, ".git/objects/pack")).sort().join(" ");
+    execFileSync("mkdir", ["-p", join(partial, ".git/refs/remotes/github")]);
+    writeFileSync(ref, `${blob}\n`);
+    const objects = [git(partial, "count-objects", "-v"), packs()], runs = [], real = realRun({});
+    assert.throws(() => git(partial, "cat-file", "-e", blob));
+    globalThis.host.scan = globalThis.host.exec = (command, args, options) => (runs.push(args[3]), real(command, args, options));
+    assert.equal(await conflicted(conflicting({ oid: repo.head, baseOid: LOCAL_OID }), [{ path: partial, name: "web" }]), null);
+    assert.deepEqual(runs.slice(1), ["remote", "for-each-ref"]);
+    assert.deepEqual([git(partial, "count-objects", "-v"), packs()], objects);
+    assert.throws(() => git(partial, "cat-file", "-e", blob));
+    execFileSync("git", ["for-each-ref", "--format=%(objectname) %(objecttype) %(refname)", "refs/remotes/github/main"], { cwd: partial, stdio: "pipe" });
+    assert.equal(git(partial, "cat-file", "-t", blob), "blob");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a shallow clone gives no count, also when its history reaches the merge base, leaves its shallow file as it was, and a full clone after it in the list gives the exact count", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), temp = join(root, "tmp");
   execFileSync("mkdir", [temp]);
   try {
@@ -13836,12 +13861,16 @@ test("a trial merge in a shallow clone gives the exact count while the clone's h
       execFileSync("git", ["clone", "-q", `--depth=${depth}`, "--no-single-branch", `file://${source}`, dir], { stdio: "pipe" });
       return dir;
     };
-    const deep = clone(2), cut = clone(1), file = (dir) => join(dir, ".git/shallow"), state = (dir) => [readFileSync(file(dir), "utf8"), statSync(file(dir)).mtimeMs, execFileSync("git", ["count-objects", "-v"], { cwd: dir }).toString()];
-    const before = [state(deep), state(cut)];
+    const deep = clone(2), cut = clone(1), full = join(root, "full"), file = (dir) => join(dir, ".git/shallow"), state = (dir) => [readFileSync(file(dir), "utf8"), statSync(file(dir)).mtimeMs, execFileSync("git", ["count-objects", "-v"], { cwd: dir }).toString()];
+    execFileSync("git", ["clone", "-q", "--no-single-branch", `file://${source}`, full], { stdio: "pipe" });
+    assert.equal(spawnSync("git", ["merge-tree", "--write-tree", "--name-only", base, head], { cwd: deep }).status, 1);
+    const before = [state(deep), state(cut)], pr = conflicting({ oid: head, baseOid: base });
     assert.ok(readFileSync(file(deep), "utf8").length > 0);
+    assert.equal(existsSync(file(full)), false);
     globalThis.host.scan = globalThis.host.exec = realRun({ TMPDIR: temp });
-    assert.deepEqual(await conflicted(conflicting({ oid: head, baseOid: base }), [{ path: deep, name: "web" }]), { total: 1, files: ["a.js"], exact: true });
-    assert.equal(await conflicted(conflicting({ oid: head, baseOid: base }), [{ path: cut, name: "web" }]), null);
+    assert.equal(await conflicted(pr, [{ path: deep, name: "web" }]), null);
+    assert.equal(await conflicted(pr, [{ path: cut, name: "web" }]), null);
+    assert.deepEqual(await conflicted(pr, [{ path: deep, name: "web" }, { path: cut, name: "web" }, { path: full, name: "web" }]), { total: 1, files: ["a.js"], exact: true });
     assert.deepEqual([state(deep), state(cut)], before);
     assert.deepEqual(readdirSync(temp), []);
   } finally {
@@ -13884,17 +13913,16 @@ test("a trial merge in a sha256 repository counts the files that conflict agains
   }
 });
 
-test("a trial merge counts the files of the card's own clone and runs no driver whatever git settings, repository paths, shallow or graft file your environment passes, while the same merge run in the clone takes them", async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), ran = [1, 2].map((n) => join(root, `ran-${n}`)), attributes = join(root, "attributes");
+test("a trial merge counts the files of the card's own clone and runs no default merge driver whatever git settings, repository paths, shallow or graft file your environment passes, while the same merge run in the clone takes them", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "glass-merge-"))), ran = [1, 2].map((n) => join(root, `ran-${n}`));
   try {
     const repo = scratchRepo(root), other = join(root, "other");
     execFileSync("git", ["init", "-q", "-b", "main", other]);
-    writeFileSync(attributes, "* merge=env\n");
     writeFileSync(join(root, "shallow"), `${repo.head}\n`);
     writeFileSync(join(root, "grafts"), `${repo.head}\n`);
     const otherBefore = execFileSync("git", ["count-objects", "-v"], { cwd: other }).toString(), before = repo.state();
-    const params = { GIT_CONFIG_PARAMETERS: `'core.attributesfile'='${attributes}' 'merge.env.driver'='touch ${ran[0]}; exit 1'` };
-    const counted = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.attributesFile", GIT_CONFIG_VALUE_0: attributes, GIT_CONFIG_KEY_1: "merge.env.driver", GIT_CONFIG_VALUE_1: `touch ${ran[1]}; exit 1` };
+    const params = { GIT_CONFIG_PARAMETERS: `'merge.default'='env' 'merge.env.driver'='touch ${ran[0]}; exit 1'` };
+    const counted = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "merge.default", GIT_CONFIG_VALUE_0: "env", GIT_CONFIG_KEY_1: "merge.env.driver", GIT_CONFIG_VALUE_1: `touch ${ran[1]}; exit 1` };
     const paths = { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other, GIT_COMMON_DIR: join(other, ".git"), GIT_INDEX_FILE: join(other, ".git/index"), GIT_OBJECT_DIRECTORY: join(other, ".git/objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: join(other, ".git/objects") };
     const history = { GIT_SHALLOW_FILE: join(root, "shallow"), GIT_GRAFT_FILE: join(root, "grafts") };
     const noDriver = () => assert.deepEqual(ran.map((p) => existsSync(p)), [false, false]);

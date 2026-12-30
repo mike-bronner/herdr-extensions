@@ -9,18 +9,17 @@ export const AGAIN = EVERY;
 export const STEPS = 4;
 export const stuckAfter = clones => (STEPS * clones.length + 1) * QUICK;
 const UNSET = "unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_ATTR_SOURCE GIT_NAMESPACE GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_GRAFT_FILE";
-export const GIT = `${UNSET}\nexec git "$@"`;
+export const GIT = `${UNSET}\nexport GIT_NO_LAZY_FETCH=1\nexec git "$@"`;
 export const MERGE = [
   UNSET,
   "objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 125",
-  "shallow=$(git rev-parse --path-format=absolute --git-path shallow) || exit 125",
+  `[ "$(git rev-parse --is-shallow-repository)" = false ] || exit 125`,
   "format=$(git rev-parse --show-object-format) || exit 125",
   `dir=$(mktemp -d "\${TMPDIR:-/tmp}/glass-merge.XXXXXXXX") || exit 125`,
   `trap 'rm -rf "$dir"' EXIT`,
   "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1",
   `git init -q --bare --template= --object-format="$format" "$dir/repo" || exit 125`,
   `printf '%s\\n' "$objects" > "$dir/repo/objects/info/alternates" || exit 125`,
-  `if [ -f "$shallow" ]; then cp "$shallow" "$dir/repo/shallow" || exit 125; fi`,
   `GIT_DIR="$dir/repo" git -c core.attributesFile=/dev/null merge-tree --write-tree --name-only -z --no-messages "$1" "$2"`,
 ].join("\n");
 
