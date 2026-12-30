@@ -369,7 +369,7 @@ export default class GlassSidebar extends View {
     if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now(), local)) return;
     const groups = batches(askable([...local, ...found.mine.slice(0, CAP), ...found.review.slice(0, CAP)]), asked);
     cx.spawn(async () => {
-      await this.details.look(groups);
+      await this.details.look(groups, shared(DETAILS));
       const shown = this.details.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) save(DETAILS, shown);
     });

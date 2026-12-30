@@ -211,9 +211,16 @@ export function checksTip(pr, shown) {
     pr.otherChecks === "running" ? "Other checks still running" : null]);
 }
 
-export const stackTip = pr => tip([upper(stackWords(pr)), `Merges into ${pr.base}, not ${pr.trunk}`]);
+const parentIn = pr => pr.parent && pr.parent.branch === pr.base ? pr.parent : null;
+export const stackTip = pr => tip([parentIn(pr) ? `Stacked on #${pr.parent.number}: ${plain(pr.parent.title, 80)}` : upper(stackWords(pr)), `Merges into ${pr.base}, not ${pr.trunk}`]);
 export const conflictsTip = pr => tip([pr.base ? `Merge conflicts with ${pr.base}` : "Merge conflicts", "Resolve them before it can merge"]);
-export const threadsTip = pr => tip([upper(threadWords(pr)).replace("thread", "review thread")]);
+const startedIn = pr => pr.startedBy && pr.startedBy.people.reduce((sum, p) => sum + p.count, pr.startedBy.unknown) === pr.threads ? pr.startedBy : null;
+function startedWords({ people, unknown }) {
+  const rest = people.length - SHOWN;
+  return [people.length ? `Started by ${people.slice(0, SHOWN).map(p => `${plain(p.name, 40)} (${p.count})`).join(", ")}${rest > 0 ? ` and ${rest} more ${rest === 1 ? "person" : "people"}` : ""}` : null,
+    unknown ? `${many(unknown, "thread")} by an author not known` : null];
+}
+export const threadsTip = pr => tip([upper(threadWords(pr)).replace("thread", "review thread"), ...(startedIn(pr) ? startedWords(pr.startedBy) : [])]);
 const repoIn = url => url.split("/").slice(3, 5).join("/");
 export const issueLabel = issue => `Closes issue #${issue.number}`;
 export const issueTip = issue => tip([`Closes issue #${issue.number} in ${repoIn(issue.url)}`, OPEN_TIP]);

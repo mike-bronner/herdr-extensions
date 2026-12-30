@@ -69,7 +69,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -5116,13 +5116,13 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
     p2: null,
     p3: { reviewThreads: thread(), headRef: { compare: { aheadBy: 0 } } },
   } }), asked);
-  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null, facts: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null, facts: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null, facts: null } });
+  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null, startedBy: null, parent: null, facts: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null, startedBy: null, parent: null, facts: null } });
   for (const bad of ["<html>", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: 3 })]) assert.throws(() => readDetails(bad, asked), bad);
-  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null, facts: null });
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null, startedBy: null, parent: null, facts: null });
   for (const saved of [null, "x", {}, { [urlOf(1)]: { threads: -1, behind: 1.5 } }, { [urlOf(1)]: { threads: "2", behind: null } }]) {
-    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null, facts: null }, JSON.stringify(saved));
+    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null }, JSON.stringify(saved));
   }
-  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null, facts: null });
+  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null });
 });
 
 for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
@@ -5147,7 +5147,7 @@ test("a details call that exits non-zero with an error for one pull request keep
   await shownCard();
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
-  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null, facts: null } });
+  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null, startedBy: null, parent: null, facts: null } });
   for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   for (const words of [...counted("threads", 0, 1, 2), ...counted("behind", 0, 1, 7)]) assert.ok(!globalThis.labels.get(away(7)).includes(words), words);
 });
@@ -5512,7 +5512,7 @@ for (const [why, answer] of [
   });
 }
 
-test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, and still counts 100 threads for every pull request", async () => {
+test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, when no earlier read found unresolved threads, and still counts 100 threads for every pull request", async () => {
   prs.feature = [open(412, FOUR)];
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "Team", name: "core", slug: "core" }] }), mine(8)];
   found.review = [asked(31, { latestReviews: [review("cy", "COMMENTED")] })];
@@ -6411,6 +6411,136 @@ test("a card's checks mark names the check that failed in its tooltip, in the op
 
 test("the stacked mark's tooltip names the parent branch it merges into and the branch it is not on", () => {
   assert.equal(stackTip({ base: "feature/base", trunk: "main" }), "Stacked on feature/base\nMerges into feature/base, not main");
+});
+
+const SHOP_412 = "https://github.com/acme/shop/pull/412";
+const parentPull = (extra = {}) => ({ number: 400, title: "Base work", headRefName: "feature/base", isCrossRepository: false, repository: { nameWithOwner: "acme/shop" }, ...extra });
+const parentList = (...nodes) => ({ associatedPullRequests: { totalCount: nodes.length, nodes } });
+const parentRead = (parent, errors) => readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread(), parent } }, ...(errors && { errors }) }), [{ url: SHOP_412, base: "feature/base" }])[SHOP_412].parent;
+const startersRead = (starters, errors) => readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread(...starters.nodes.map((t) => t.isResolved)), starters } }, ...(errors && { errors }) }), [{ url: SHOP_412 }])[SHOP_412].startedBy;
+const listedStarters = (...nodes) => ({ totalCount: nodes.length, nodes });
+
+test("readDetails counts who started each unresolved thread, the most first and then by login, leaves out resolved threads, and counts a thread from a deleted account apart", () => {
+  assert.deepEqual(startersRead(listedStarters(by("cy", false), by("bob", false), by("ada", false), by("bob", false), by("ada", true), by("dee", true), by(null, false))),
+    { people: [{ name: "bob", count: 2 }, { name: "ada", count: 1 }, { name: "cy", count: 1 }], unknown: 1 });
+  assert.deepEqual(startersRead(listedStarters(by("ada", true))), { people: [], unknown: 0 });
+});
+
+test("readDetails knows no thread starters when GitHub held back threads, a thread's state or first comment is missing, or an error touches the starters", () => {
+  assert.equal(startersRead({ totalCount: 51, nodes: [by("ada", false)] }), null);
+  assert.equal(startersRead(listedStarters(by("ada", false), { isResolved: false, comments: { nodes: [] } })), null);
+  assert.equal(startersRead(listedStarters(by("ada", false), { isResolved: false, comments: { nodes: [{}] } })), null);
+  assert.equal(startersRead(listedStarters(by("ada", false), { isResolved: false })), null);
+  assert.equal(startersRead(listedStarters(by("ada", false)), [{ path: ["p0", "starters", "nodes", 0, "comments"] }]), null);
+  assert.equal(readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread(false) } } }), [{ url: SHOP_412 }])[SHOP_412].startedBy, null);
+});
+
+test("readDetails names the parent pull request only when exactly one open pull request from the same repository has the base branch as its head, and never one from a fork that shares the branch name", () => {
+  assert.deepEqual(parentRead(parentList(parentPull())), { number: 400, title: "Base work", branch: "feature/base" });
+  assert.deepEqual(parentRead(parentList(parentPull({ repository: { nameWithOwner: "ACME/Shop" } }))), { number: 400, title: "Base work", branch: "feature/base" });
+  assert.deepEqual(parentRead(parentList(parentPull({ number: 9, isCrossRepository: true, repository: { nameWithOwner: "fork/shop" } }), parentPull())), { number: 400, title: "Base work", branch: "feature/base" });
+  for (const [why, parent] of [
+    ["a fork with the same branch name", parentList(parentPull({ isCrossRepository: true, repository: { nameWithOwner: "fork/shop" } }))],
+    ["a fork flag that is not known", parentList(parentPull({ isCrossRepository: undefined }))],
+    ["another repository", parentList(parentPull({ repository: { nameWithOwner: "acme/web" } }))],
+    ["another head branch", parentList(parentPull({ headRefName: "feature/other" }))],
+    ["two candidates", parentList(parentPull(), parentPull({ number: 401 }))],
+    ["a list GitHub cut short", { associatedPullRequests: { totalCount: 6, nodes: [parentPull()] } }],
+    ["no open pull request", parentList()],
+    ["a base branch that is gone", null],
+    ["no number", parentList(parentPull({ number: 0 }))],
+    ["no title", parentList(parentPull({ title: " " }))],
+  ]) assert.equal(parentRead(parent), null, why);
+  assert.equal(parentRead(parentList(parentPull()), [{ path: ["p0", "parent", "associatedPullRequests"] }]), null);
+  assert.equal(readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread(), parent: parentList(parentPull()) } } }), [{ url: SHOP_412 }])[SHOP_412].parent, null);
+});
+
+test("an error inside the parent pull request leaves the thread count, behind base and facts as read", () => {
+  const node = { ...trunked(mine(7)), reviewThreads: thread(false), headRef: { compare: { aheadBy: 2 } }, parent: parentList(parentPull()) };
+  const asked = [{ url: urlOf(7), base: "feature/base" }];
+  const plain = readDetails(JSON.stringify({ data: { p0: node } }), asked)[urlOf(7)], broken = readDetails(JSON.stringify({ data: { p0: node }, errors: [{ path: ["p0", "parent"] }] }), asked)[urlOf(7)];
+  assert.equal(broken.parent, null);
+  assert.deepEqual({ ...broken, parent: plain.parent }, plain);
+});
+
+test("saved details keep valid thread starters and a parent pull request, and details saved before either was read still load with both unknown", () => {
+  const startedBy = { people: [{ name: "ada", count: 2 }], unknown: 1 }, parent = { number: 400, title: "Base work", branch: "feature/base" };
+  assert.deepEqual(detailOf(JSON.parse(JSON.stringify({ [SHOP_412]: { threads: 3, behind: 0, startedBy, parent } })), SHOP_412), { threads: 3, behind: 0, addressed: null, startedBy, parent, facts: null });
+  assert.deepEqual(detailOf({ [SHOP_412]: { threads: 3, behind: 0, addressed: [] } }, SHOP_412), { threads: 3, behind: 0, addressed: [], startedBy: null, parent: null, facts: null });
+  for (const bad of [{ people: [{ name: "", count: 1 }], unknown: 0 }, { people: [{ name: "ada", count: 0 }], unknown: 0 }, { people: [{ name: "ada", count: 1 }] }, { people: "ada", unknown: 0 }, "ada"]) {
+    assert.equal(detailOf({ [SHOP_412]: { threads: 1, startedBy: bad } }, SHOP_412).startedBy, null, JSON.stringify(bad));
+  }
+  for (const bad of [{ ...parent, number: "400" }, { ...parent, title: "" }, { ...parent, branch: null }, 400]) assert.equal(detailOf({ [SHOP_412]: { parent: bad } }, SHOP_412).parent, null, JSON.stringify(bad));
+});
+
+test("the details query asks every pull request, a fork too, for the open pull requests on its base branch, and asks who started the threads of one whose last read found unresolved threads", () => {
+  const prs = [{ id: "PR_1", base: "main", url: urlOf(1) }, { id: "PR_2", fork: true, url: urlOf(2) }, { id: "PR_3", base: "main", url: urlOf(3) }, { id: "PR_4", base: "main", url: urlOf(4) }];
+  const parts = detailsQuery(prs, { [urlOf(1)]: { threads: 2 }, [urlOf(2)]: { threads: 1 }, [urlOf(3)]: { threads: 0 } }).split(/ (?=p\d+: node\()/).slice(1);
+  const asksParent = "parent: baseRef { associatedPullRequests(states: OPEN, first: 5) { totalCount nodes { number title headRefName isCrossRepository repository { nameWithOwner } } } }";
+  assert.deepEqual(parts.map((part) => part.includes(asksParent)), [true, true, true, true]);
+  assert.deepEqual(parts.map((part) => part.includes("starters: reviewThreads(first: 50)")), [true, true, false, false]);
+  assert.ok(!detailsQuery(prs).includes("starters"));
+});
+
+test("the threads mark's tooltip names who started the unresolved threads with a count each, the most first, and how many more people there are", () => {
+  const people = (...list) => list.map(([name, count]) => ({ name, count }));
+  assert.equal(threadsTip({ threads: 3, startedBy: { people: people(["bob", 2], ["ada", 1]), unknown: 0 } }), "3 unresolved review threads\nStarted by bob (2), ada (1)");
+  assert.equal(threadsTip({ threads: 6, startedBy: { people: people(["bob", 2], ["ada", 1], ["cy", 1], ["dee", 1], ["eve", 1]), unknown: 0 } }), "6 unresolved review threads\nStarted by bob (2), ada (1), cy (1) and 2 more people");
+  assert.equal(threadsTip({ threads: 5, startedBy: { people: people(["bob", 2], ["ada", 1], ["cy", 1], ["dee", 1]), unknown: 0 } }), "5 unresolved review threads\nStarted by bob (2), ada (1), cy (1) and 1 more person");
+  const odd = threadsTip({ threads: 1, startedBy: { people: people([`evil\u202e${"n".repeat(80)}\nInjected`, 1]), unknown: 0 } }).split("\n");
+  assert.equal(odd.length, 2);
+  assert.ok(odd[1].startsWith("Started by evilnnn") && odd[1].endsWith("… (1)") && !odd[1].includes("\u202e"), odd[1]);
+});
+
+test("the threads mark's tooltip gives only the thread count when the starters are not known or do not add up to it, and names no one for a thread whose author is not known", () => {
+  assert.equal(threadsTip({ threads: 2, startedBy: null }), "2 unresolved review threads");
+  assert.equal(threadsTip({ threads: 2 }), "2 unresolved review threads");
+  assert.equal(threadsTip({ threads: 3, startedBy: { people: [{ name: "ada", count: 1 }], unknown: 0 } }), "3 unresolved review threads");
+  assert.equal(threadsTip({ threads: 3, startedBy: { people: [{ name: "ada", count: 2 }], unknown: 1 } }), "3 unresolved review threads\nStarted by ada (2)\n1 thread by an author not known");
+  assert.equal(threadsTip({ threads: 2, startedBy: { people: [], unknown: 2 } }), "2 unresolved review threads\n2 threads by an author not known");
+});
+
+test("the stacked mark's tooltip names the parent pull request's number and title with its branch, and falls back to the branch when the parent was read for another base or is not known", () => {
+  const pr = { base: "feature/base", trunk: "main" }, parent = { number: 400, title: "Base work", branch: "feature/base" };
+  assert.equal(stackTip({ ...pr, parent }), "Stacked on #400: Base work\nMerges into feature/base, not main");
+  assert.equal(stackTip({ ...pr, parent: { ...parent, branch: "feature/older" } }), "Stacked on feature/base\nMerges into feature/base, not main");
+  assert.equal(stackTip({ ...pr, parent: null }), "Stacked on feature/base\nMerges into feature/base, not main");
+  const long = stackTip({ ...pr, parent: { ...parent, title: `Fix\u202e ${"t".repeat(200)}\nInjected` } }).split("\n");
+  assert.equal(long.length, 2);
+  assert.ok(long[0].startsWith("Stacked on #400: Fix ttt") && long[0].endsWith("…") && [...long[0]].length <= 100 && !long[0].includes("\u202e"), long[0]);
+});
+
+test("a card's threads mark names who started the unresolved threads once the details read asks for them, in the open list and the hover overlay, and keeps its spoken labels", async () => {
+  await shownCard();
+  const before = [globalThis.labels.get(`${CARD}-threads`), globalThis.labels.get(CARD)];
+  assert.ok(!lookups.some(([args]) => args[3].includes("starters: reviewThreads(")));
+  threads.PR_412 = { ...detail([false, false, true], 7), starters: listedStarters(by("bob", false), by("bob", false), by("ada", true)) };
+  const again = await mount();
+  await again.tick();
+  await again.tick();
+  assert.ok(lookups.some(([args]) => args[3].includes("starters: reviewThreads(")));
+  for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted()).view);
+    assert.equal(globalThis.tips.get(`${CARD}-threads`), "2 unresolved review threads\nStarted by bob (2)", place);
+  }
+  shownLayout = tree();
+  draw((await mount()).view);
+  assert.deepEqual([globalThis.labels.get(`${CARD}-threads`), globalThis.labels.get(CARD)], before);
+});
+
+test("a stacked card's mark names the parent pull request in its tooltip, in the open list and the hover overlay, and keeps its spoken label", async () => {
+  prs.feature = [open(412, { baseRefName: "feature/base", statusCheckRollup: [run_("FAILURE")] })];
+  threads.PR_412 = { ...trunked(detail([true], 0)), parent: parentList(parentPull()) };
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+    shownLayout = layoutOf();
+    draw((await mounted()).view);
+    assert.equal(globalThis.tips.get(`${CARD}-stacked`), "Stacked on #400: Base work\nMerges into feature/base, not main", place);
+    assert.equal(globalThis.labels.get(`${CARD}-stacked`), "stacked on feature/base", place);
+  }
 });
 
 test("the conflict and thread marks' tooltips say what they stand for with the thread count, and the PR badge's tooltip gives its state, branches, diff size and commits behind, in the open list and the hover overlay", async () => {
@@ -12124,7 +12254,7 @@ test("the search, a further page and the details query ask for the base branch's
     assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
   }
-  assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{/g).length, 2);
+  assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{ branchProtectionRule/g).length, 2);
   assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\brepository \{ defaultBranchRef \{/g).length, 2);
 });
 
@@ -12292,10 +12422,10 @@ test("an error inside one pull request's review threads leaves its thread count 
   const beside = read(one(7), [{ message: "boom", path: ["p0", "reviewThreads", "nodes", 1, "comments"] }]);
   assert.deepEqual([beside[urlOf(7)].threads, beside[urlOf(7)].behind, beside[urlOf(7)].addressed], [null, 2, ["ada"]]);
   const whole = read(one(7), [{ message: "boom", path: ["p0"] }]);
-  assert.deepEqual(whole[urlOf(7)], { threads: null, behind: null, addressed: null, facts: null });
+  assert.deepEqual(whole[urlOf(7)], { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null });
   assert.deepEqual(whole[urlOf(8)], clean[urlOf(8)]);
   const pathless = read(one(7), [{ message: "Something went wrong" }]);
-  for (const url of [urlOf(7), urlOf(8)]) assert.deepEqual(pathless[url], { threads: null, behind: null, addressed: null, facts: null }, url);
+  for (const url of [urlOf(7), urlOf(8)]) assert.deepEqual(pathless[url], { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null }, url);
 });
 
 const RUN_CHECKS = (conclusion = "FAILURE") => namedRun("run-checks", conclusion, ranAt(5));

@@ -34,8 +34,9 @@ const STARTED = 50;
 const STARTERS = ` starters: reviewThreads(first: ${STARTED}) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } }`;
 const ADDRESSABLE = ["commented", "changes"];
 const addressable = pr => Array.isArray(pr?.reviewers) && pr.reviewers.some(r => r?.team !== true && ADDRESSABLE.includes(r?.state));
-const ASK = (pr, i) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${addressable(pr) ? STARTERS : ""}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
-export const detailsQuery = prs => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map(ASK).join(" ")} }`;
+const PARENT = " parent: baseRef { associatedPullRequests(states: OPEN, first: 5) { totalCount nodes { number title headRefName isCrossRepository repository { nameWithOwner } } } }";
+const ASK = (pr, i, seen) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${addressable(pr) || detailOf(seen, pr.url).threads > 0 ? STARTERS : ""}${PARENT}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
+export const detailsQuery = (prs, seen = {}) => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map((pr, i) => ASK(pr, i, seen)).join(" ")} }`;
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
 const ISSUE = /^https:\/\/[^\s/?#@\\]+\/[^\s/?#]+\/[^\s/?#]+\/issues\/(\d+)$/;
 const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented" };
@@ -330,6 +331,27 @@ function addressedOf(nodes) {
   return [...done].filter(who => !open.has(who));
 }
 
+function startedByOf(nodes) {
+  const people = new Map();
+  let unknown = 0;
+  for (const t of nodes) {
+    const first = Array.isArray(t?.comments?.nodes) ? t.comments.nodes[0] : null;
+    if (typeof t?.isResolved !== "boolean" || !first || typeof first !== "object" || !Object.hasOwn(first, "author")) return null;
+    if (t.isResolved) continue;
+    const who = named(first.author?.login);
+    if (who) people.set(who, (people.get(who) ?? 0) + 1);
+    else unknown++;
+  }
+  return { people: [...people].map(([name, n]) => ({ name, count: n })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)), unknown };
+}
+
+function parentOf(ref, pr) {
+  const list = ref?.associatedPullRequests, repo = repoOf(pr.url)?.toLowerCase();
+  if (!named(pr.base) || !repo || !Array.isArray(list?.nodes) || list.totalCount !== list.nodes.length) return null;
+  const own = list.nodes.filter(p => p?.isCrossRepository === false && p.headRefName === pr.base && named(p.repository?.nameWithOwner)?.toLowerCase() === repo);
+  return own.length === 1 && count(own[0].number) > 0 && named(own[0].title) ? { number: own[0].number, title: own[0].title, branch: pr.base } : null;
+}
+
 export const addressedBy = (addressed, r) => ADDRESSABLE.includes(r.state) && r.team !== true && Array.isArray(addressed) && addressed.includes(loginKey(r.name));
 
 const REVIEW_FIELDS = ["author", "latestReviews", "latestOpinionatedReviews", "reviewRequests"];
@@ -353,11 +375,13 @@ export function readDetails(text, asked) {
   return Object.fromEntries(asked.flatMap((pr, i) => {
     const node = data[`p${i}`], broken = brokenIn(errors, `p${i}`), threads = node?.reviewThreads, starters = node?.starters;
     if (!node || typeof node !== "object") return [];
-    if (broken.has("")) return [[pr.url, { threads: null, behind: null, addressed: null, facts: null }]];
+    if (broken.has("")) return [[pr.url, { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null }]];
     return [[pr.url, {
       threads: !broken.has("reviewThreads") && read(threads) ? threads.nodes.filter(t => !t.isResolved).length : null,
       behind: broken.has("headRef") ? null : count(node.headRef?.compare?.aheadBy),
       addressed: !broken.has("starters") && read(starters) ? addressedOf(starters.nodes) : null,
+      startedBy: !broken.has("starters") && read(starters) ? startedByOf(starters.nodes) : null,
+      parent: broken.has("parent") ? null : parentOf(node.parent, pr),
       facts: factsOf(node, broken),
     }]];
   }));
@@ -366,8 +390,12 @@ export function readDetails(text, asked) {
 export function detailOf(saved, url) {
   const seen = saved && typeof saved === "object" && typeof url === "string" && Object.hasOwn(saved, url) ? saved[url] : null;
   const addressed = Array.isArray(seen?.addressed) && seen.addressed.every(who => typeof who === "string" && loginKey(who) === who) ? [...seen.addressed] : null;
-  return { threads: count(seen?.threads), behind: count(seen?.behind), addressed, facts: factsIn(seen?.facts) };
+  return { threads: count(seen?.threads), behind: count(seen?.behind), addressed, startedBy: startedIn(seen?.startedBy), parent: parentIn(seen?.parent), facts: factsIn(seen?.facts) };
 }
+
+const startedIn = s => s && typeof s === "object" && Array.isArray(s.people) && s.people.every(p => named(p?.name) && count(p.count) > 0) && count(s.unknown) !== null
+  ? { people: s.people.map(p => ({ name: p.name, count: p.count })), unknown: s.unknown } : null;
+const parentIn = p => p && typeof p === "object" && count(p.number) > 0 && named(p.title) && named(p.branch) ? { number: p.number, title: p.title, branch: p.branch } : null;
 
 const reviewersIn = list => Array.isArray(list) && list.every(r => named(r?.name) && STATES.includes(r.state)) ? list.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })) : null;
 const factsIn = facts => facts && typeof facts === "object" && (facts.reviewers === null || reviewersIn(facts.reviewers)) && Number.isFinite(facts.updated) && named(facts.oid)
@@ -526,12 +554,12 @@ export class Details extends Search {
     return true;
   }
 
-  async look(groups) {
+  async look(groups, seen = this.found) {
     const found = {};
     for (const asked of groups) {
       try {
         const vars = asked.flatMap((pr, i) => ["-f", `i${i}=${pr.id}`, ...(pr.fork ? [] : ["-f", `b${i}=${pr.base}`])]);
-        const r = await exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked)}`, ...vars], { on: null, timeout: 20000 });
+        const r = await exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked, seen)}`, ...vars], { on: null, timeout: 20000 });
         Object.assign(found, readDetails(r.stdout, asked));
       } catch {}
     }
