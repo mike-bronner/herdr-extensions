@@ -792,14 +792,14 @@ export default class GlassSidebar extends View {
       .when(Boolean(end), el => el.when(main === null, el => el.child(div().flex_1())).child(end));
   }
 
-  pullRow(t, card, id, checks) {
+  pullRow(t, card, id, checks, width) {
     const pr = card.pr, issue = pr.issue;
     const marks = [checks, stacked(pr) && pullMark(t, "stacked", stackWords(pr), `${id}-stacked`, stackTip(pr)),
       pr.conflicts === true && pullMark(t, "conflicts", CONFLICTS, `${id}-conflicts`, conflictsTip(pr, card.merge)),
       pr.threads > 0 && pullMark(t, "threads", threadWords(pr), `${id}-threads`, threadsTip(pr))].filter(Boolean);
     const lead = [this.link(prPill(t, pr, `${id}-pr`, card.extra.length).tooltip(prTip(pr, card.extra)), pr.url),
       issue && this.link(issueBadge(t, issue, `${id}-issue`).tooltip(issueTip(issue)), issue.url), ...marks].filter(Boolean);
-    const room = openWidth(layout()) - ROW_INSET - pillWidth(pr, card.extra.length) - (issue ? issueWidth(issue) : 0) - marks.length * MARK_WIDTH;
+    const room = width - ROW_INSET - pillWidth(pr, card.extra.length) - (issue ? issueWidth(issue) : 0) - marks.length * MARK_WIDTH;
     const gap = facesFit(pr.reviewers.length, room - (lead.length + 1) * PULL_GAP) ? PULL_GAP : TIGHT_GAP;
     const faces = reviewerFaces(t, pr, id, room - (lead.length + 1) * gap);
     return h_flex().id(`${id}-pull`).gap(gap).items_center().text_size(11)
@@ -833,7 +833,7 @@ export default class GlassSidebar extends View {
     return r && tipped(`${id}-session`, words, upper(words), programIcon(t, r, 14));
   }
 
-  prCard(t, card, now) {
+  prCard(t, card, now, width) {
     const id = `card-${card.key}`, pr = card.pr;
     const shown = shownChecks(pr), checks = checksWords(shown) && checksMark(t, shown, `${id}-checks`, checksTip(pr, shown));
     const waited = waitedOf(card), title = card.url
@@ -842,7 +842,7 @@ export default class GlassSidebar extends View {
     const body = v_flex().gap(4)
       .child(title)
       .child(this.placeRow(t, card, id))
-      .child(this.pullRow(t, card, id, checks));
+      .child(this.pullRow(t, card, id, checks, width));
     return this.framed(t, card, id, body);
   }
 
@@ -972,7 +972,7 @@ export default class GlassSidebar extends View {
   }
 
   entries(t, data, colors) {
-    const open = openProjects(), now = Date.now(), out = [];
+    const open = openProjects(), now = Date.now(), width = openWidth(layout()), out = [];
     const add = (key, shape, draw, stops = [], more = {}) => out.push({ key, shape, draw, stops, ...more });
     const filter = filterOf(), project = projectOf(), { sections, away } = this.arranged(data, filter, project);
     const folds = foldedSections();
@@ -983,7 +983,7 @@ export default class GlassSidebar extends View {
     };
     const place = section => card => {
       const id = `card-${card.key}`;
-      add(id, card.pr ? "pr" : "agent", () => card.pr ? this.prCard(t, card, now) : this.agentCard(t, card, now), [{ id, act: this.act(card) }], { halo: id, held: heldOf(card), section });
+      add(id, card.pr ? "pr" : "agent", () => card.pr ? this.prCard(t, card, now, width) : this.agentCard(t, card, now), [{ id, act: this.act(card) }], { halo: id, held: heldOf(card), section });
     };
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place(status));
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {

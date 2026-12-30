@@ -6612,6 +6612,51 @@ test("on a full card the issue badge sits right after the PR badge and before ev
   }
 });
 
+test("a draw reads the layout as often with twelve pull request cards as with one, in the open list and the hover overlay, and still draws every card's pull request row", async () => {
+  for (const [place, layoutOf, mounted] of TIP_VIEWS) {
+    const reads = async (n) => {
+      found.mine = Array.from({ length: n }, (_, i) => mine(500 + i));
+      shownLayout = layoutOf();
+      const { view, tick } = await mounted();
+      await tick();
+      const read = globalThis.host.layout;
+      let count = 0;
+      globalThis.host.layout = (...a) => { count++; return read(...a); };
+      try { draw(view); } finally { globalThis.host.layout = read; }
+      for (let i = 0; i < n; i++) assert.ok(globalThis.ids.includes(`${away(500 + i)}-pull`), `${place}: card ${i} of ${n}`);
+      return count;
+    };
+    const one = await reads(1);
+    assert.equal(await reads(12), one, place);
+  }
+});
+
+test("a sidebar width that changes between two draws sets the pull request row at the next draw, the same as a fresh draw at that width", async () => {
+  const six = [...FOUR.latestReviews, review("eve", "APPROVED"), review("fay", "COMMENTED")];
+  prs.feature = [open(412, { ...FOUR, latestReviews: six, baseRefName: "feature/base", mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")], closingIssuesReferences: [issue(99)] })];
+  threads.PR_412 = trunked(detail([false, false, true], 7));
+  for (const login of ["ada", "bob", "cy", "dee", "eve", "fay", "mike"]) faces[login] = null;
+  for (const [place, sidebar, part] of [["the open list", {}, () => mount()], ["the hover overlay", RAIL, () => mount("peek", { overlay: "o1" })]]) {
+    const flat = (v) => (typeof v === "function" ? (v.__log ? flat(v.__log) : String(v)) : Array.isArray(v) ? v.map(flat) : v);
+    const pull = () => JSON.stringify(flat(rowsOf(CARD)[2]));
+    shownLayout = sized(sidebar, 240);
+    const { view, tick } = await part();
+    await tick();
+    await tick();
+    draw(view);
+    const narrow = pull();
+    shownLayout = sized(sidebar, 480);
+    draw(view);
+    const changed = pull();
+    const fresh = await part();
+    await fresh.tick();
+    await fresh.tick();
+    draw(fresh.view);
+    assert.notEqual(changed, narrow, place);
+    assert.equal(changed, pull(), place);
+  }
+});
+
 test("a card with no linked issue, or one whose address the sidebar does not accept, shows no issue badge", async () => {
   for (const refs of [[], [{ number: 9, url: "javascript:alert(9)" }], [{ number: 9, url: "https://github.com/acme/shop/issues/10" }]]) {
     prs.feature = [open(412, { closingIssuesReferences: refs })];
