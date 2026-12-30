@@ -35,8 +35,12 @@ const STARTERS = ` starters: reviewThreads(first: ${STARTED}) { totalCount nodes
 const ADDRESSABLE = ["commented", "changes"];
 const addressable = pr => Array.isArray(pr?.reviewers) && pr.reviewers.some(r => r?.team !== true && ADDRESSABLE.includes(r?.state));
 const PARENT = " parent: baseRef { associatedPullRequests(states: OPEN, first: 5) { totalCount nodes { number title headRefName isCrossRepository repository { nameWithOwner } } } }";
-const ASK = (pr, i, seen) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${addressable(pr) || detailOf(seen, pr.url).threads > 0 ? STARTERS : ""}${PARENT}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
-export const detailsQuery = (prs, seen = {}) => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map((pr, i) => ASK(pr, i, seen)).join(" ")} }`;
+export const BOARDS = 20;
+export const COLORS = ["GRAY", "BLUE", "GREEN", "YELLOW", "ORANGE", "RED", "PINK", "PURPLE"];
+const PROJECTS = ` projectItems(first: ${BOARDS}, includeArchived: false) { totalCount nodes { updatedAt project { title closed } status: fieldValueByName(name: "Status") { __typename ... on ProjectV2ItemFieldSingleSelectValue { name color } } } }`;
+const LINKED = projects => ` linked: closingIssuesReferences(first: 1) { nodes { number url state stateReason${projects ? PROJECTS : ""} } }`;
+const ASK = (pr, i, seen, projects) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${addressable(pr) || detailOf(seen, pr.url).threads > 0 ? STARTERS : ""}${PARENT}${LINKED(projects)}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
+export const detailsQuery = (prs, seen = {}, projects = true) => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map((pr, i) => ASK(pr, i, seen, projects)).join(" ")} }`;
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
 const ISSUE = /^https:\/\/[^\s/?#@\\]+\/[^\s/?#]+\/[^\s/?#]+\/issues\/(\d+)$/;
 const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented" };
@@ -55,7 +59,8 @@ const count = n => Number.isInteger(n) && n >= 0 ? n : null;
 const logins = list => Array.isArray(list) && list.every(named) ? [...list] : null;
 const pullUrl = (url, number) => typeof url === "string" && PULL.exec(url)?.[2] === String(number) ? url : null;
 export const repoOf = url => PULL.exec(url ?? "")?.[1] ?? null;
-const issueOf = list => (Array.isArray(list) ? list : []).map(i => Number.isInteger(i?.number) && i.number > 0 && typeof i.url === "string" && ISSUE.exec(i.url)?.[1] === String(i.number)
+const issueUrl = (url, number) => typeof url === "string" && ISSUE.exec(url)?.[1] === String(number);
+const issueOf = list => (Array.isArray(list) ? list : []).map(i => Number.isInteger(i?.number) && i.number > 0 && issueUrl(i.url, i.number)
   ? { number: i.number, url: i.url } : null).find(Boolean) ?? null;
 
 const status = c => c?.__typename === "StatusContext";
@@ -353,6 +358,32 @@ function parentOf(ref, pr) {
   return own.length === 1 && count(own[0].number) > 0 && named(own[0].title) ? { number: own[0].number, title: own[0].title, branch: pr.base } : null;
 }
 
+export const ISSUE_STATES = ["open", "completed", "not_planned", "duplicate"];
+const CLOSED = { NOT_PLANNED: "not_planned", DUPLICATE: "duplicate" };
+const issueStateOf = i => i.state === "OPEN" ? "open" : i.state !== "CLOSED" ? null : Object.hasOwn(CLOSED, i.stateReason ?? "") ? CLOSED[i.stateReason] : "completed";
+function boardOf(item) {
+  const s = item?.status, board = named(item?.project?.title), moved = at(item?.updatedAt);
+  return board && item.project.closed === false && s?.__typename === "ProjectV2ItemFieldSingleSelectValue" && named(s.name) && COLORS.includes(s.color) && moved !== null ? { name: s.name, color: s.color, board, moved } : null;
+}
+function statusOf(items) {
+  if (!whole(items)) return null;
+  const best = items.nodes.map(boardOf).filter(Boolean).reduce((a, b) => !a || b.moved > a.moved || (b.moved === a.moved && b.board < a.board) ? b : a, null);
+  return best && { name: best.name, color: best.color, board: best.board };
+}
+function linkedOf(list, projectsBroken) {
+  const i = nodes(list)[0];
+  if (!i || !Number.isInteger(i.number) || i.number <= 0 || !issueUrl(i.url, i.number)) return null;
+  const state = issueStateOf(i), status = projectsBroken ? null : statusOf(i.projectItems);
+  return state || status ? { number: i.number, url: i.url, state, status } : null;
+}
+const statusIn = s => s && typeof s === "object" && named(s.name) && COLORS.includes(s.color) && named(s.board) ? { name: s.name, color: s.color, board: s.board } : null;
+function linkedIn(l) {
+  if (!l || typeof l !== "object" || !Number.isInteger(l.number) || l.number <= 0 || !issueUrl(l.url, l.number)) return null;
+  const state = ISSUE_STATES.includes(l.state) ? l.state : null, status = statusIn(l.status);
+  return state || status ? { number: l.number, url: l.url, state, status } : null;
+}
+export const withIssue = (issue, linked) => issue && linked && linked.number === issue.number && linked.url === issue.url ? { ...issue, state: linked.state, status: linked.status } : issue;
+
 export const addressedBy = (addressed, r) => ADDRESSABLE.includes(r.state) && r.team !== true && Array.isArray(addressed) && addressed.includes(loginKey(r.name));
 
 const REVIEW_FIELDS = ["author", "latestReviews", "latestOpinionatedReviews", "reviewRequests"];
@@ -378,6 +409,8 @@ export function readDetails(text, asked) {
     const node = data[`p${i}`], broken = brokenIn(errors, `p${i}`), threads = node?.reviewThreads, starters = node?.starters;
     if (!node || typeof node !== "object") return [];
     if (broken.has("")) return [[pr.url, { threads: null, behind: null, addressed: null, startedBy: null, parent: null, facts: null }]];
+    const hits = Array.isArray(errors) ? errors.filter(e => Array.isArray(e?.path) && e.path[0] === `p${i}` && e.path[1] === "linked") : [];
+    const linked = hits.some(e => !e.path.includes("projectItems")) ? null : linkedOf(node.linked, hits.length > 0);
     return [[pr.url, {
       threads: !broken.has("reviewThreads") && read(threads) ? threads.nodes.filter(t => !t.isResolved).length : null,
       behind: broken.has("headRef") ? null : count(node.headRef?.compare?.aheadBy),
@@ -385,6 +418,7 @@ export function readDetails(text, asked) {
       startedBy: !broken.has("starters") && read(starters) ? startedByOf(starters.nodes) : null,
       parent: broken.has("parent") ? null : parentOf(node.parent, pr),
       facts: factsOf(node, broken),
+      ...(linked && { linked }),
     }]];
   }));
 }
@@ -392,7 +426,8 @@ export function readDetails(text, asked) {
 export function detailOf(saved, url) {
   const seen = saved && typeof saved === "object" && typeof url === "string" && Object.hasOwn(saved, url) ? saved[url] : null;
   const addressed = Array.isArray(seen?.addressed) && seen.addressed.every(who => typeof who === "string" && loginKey(who) === who) ? [...seen.addressed] : null;
-  return { threads: count(seen?.threads), behind: count(seen?.behind), addressed, startedBy: startedIn(seen?.startedBy), parent: parentIn(seen?.parent), facts: factsIn(seen?.facts) };
+  const linked = linkedIn(seen?.linked);
+  return { threads: count(seen?.threads), behind: count(seen?.behind), addressed, startedBy: startedIn(seen?.startedBy), parent: parentIn(seen?.parent), facts: factsIn(seen?.facts), ...(linked && { linked }) };
 }
 
 const startedIn = s => s && typeof s === "object" && Array.isArray(s.people) && s.people.every(p => named(p?.name) && count(p.count) > 0) && count(s.unknown) !== null
@@ -542,11 +577,22 @@ export class Search {
 
 const versionOf = pr => JSON.stringify([pr.url, pr.oid, pr.updated]);
 
+export const SCOPE_WAIT = 3600000;
+const refused = text => {
+  try {
+    const errors = JSON.parse(text)?.errors;
+    return Array.isArray(errors) && errors.some(e => e?.type === "INSUFFICIENT_SCOPES");
+  } catch {
+    return false;
+  }
+};
+
 export class Details extends Search {
   constructor() {
     super();
     this.found = {};
     this.tried = new Set();
+    this.unscoped = null;
   }
 
   due(now, local = []) {
@@ -561,7 +607,13 @@ export class Details extends Search {
     for (const asked of groups) {
       try {
         const vars = asked.flatMap((pr, i) => ["-f", `i${i}=${pr.id}`, ...(pr.fork ? [] : ["-f", `b${i}=${pr.base}`])]);
-        const r = await exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked, seen)}`, ...vars], { on: null, timeout: 20000 });
+        const ask = projects => exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked, seen, projects)}`, ...vars], { on: null, timeout: 20000 });
+        const projects = this.unscoped === null || Date.now() - this.unscoped >= SCOPE_WAIT;
+        let r = await ask(projects);
+        if (projects && refused(r.stdout)) {
+          this.unscoped = Date.now();
+          r = await ask(false);
+        }
         Object.assign(found, readDetails(r.stdout, asked));
       } catch {}
     }

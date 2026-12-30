@@ -69,9 +69,9 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -14136,4 +14136,175 @@ test("a conflicting card with no clone starts no trial merge and its conflicts t
   draw(mounted.view);
   assert.deepEqual(runs, []);
   assert.equal(globalThis.tips.get(`${away(7)}-conflicts`), "Merge conflicts with main\nResolve them before it can merge");
+});
+
+const ISSUE_99 = "https://github.com/acme/shop/issues/99";
+const board = (name, color, title = "Code Commandos", extra = {}) => ({ updatedAt: new Date(NOW - 3600000).toISOString(), project: { title, closed: false }, status: { __typename: "ProjectV2ItemFieldSingleSelectValue", name, color }, ...extra });
+const boards = (...items) => ({ totalCount: items.length, nodes: items });
+const linkedNode = (extra = {}, number = 99) => ({ totalCount: 1, nodes: [{ number, url: `https://github.com/acme/shop/issues/${number}`, state: "OPEN", stateReason: null, ...extra }] });
+const linkedRead = (linked, errors) => readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread(false), linked } }, ...(errors && { errors }) }), [{ url: SHOP_412 }])[SHOP_412];
+
+test("readDetails reads the linked issue's status on its project board with the board's name and color, and its open or closed state", () => {
+  assert.deepEqual(linkedRead(linkedNode({ projectItems: boards(board("In Review", "PINK")) })).linked, { number: 99, url: ISSUE_99, state: "open", status: { name: "In Review", color: "PINK", board: "Code Commandos" } });
+  for (const [state, stateReason, read] of [["OPEN", null, "open"], ["CLOSED", "COMPLETED", "completed"], ["CLOSED", null, "completed"], ["CLOSED", "NOT_PLANNED", "not_planned"], ["CLOSED", "DUPLICATE", "duplicate"], ["CLOSED", "constructor", "completed"]]) {
+    assert.deepEqual(linkedRead(linkedNode({ state, stateReason })).linked, { number: 99, url: ISSUE_99, state: read, status: null }, `${state} ${stateReason}`);
+  }
+  for (const color of COLORS) assert.equal(linkedRead(linkedNode({ projectItems: boards(board("Todo", color)) })).linked.status.color, color);
+  assert.deepEqual([...ISSUE_STATES].sort(), ["completed", "duplicate", "not_planned", "open"]);
+});
+
+test("an issue on several boards takes the status of the board where its card moved last, and on a tie the board whose name sorts first, so one answer comes out whatever order GitHub lists them in", () => {
+  const older = board("In Progress", "YELLOW", "Alpha", { updatedAt: new Date(NOW - 7200000).toISOString() });
+  const newer = board("In Review", "PINK", "Zulu", { updatedAt: new Date(NOW - 60000).toISOString() });
+  for (const items of [[older, newer], [newer, older]]) assert.equal(linkedRead(linkedNode({ projectItems: boards(...items) })).linked.status.board, "Zulu");
+  const tieA = board("Done", "PURPLE", "Alpha"), tieB = board("Blocked", "RED", "Beta");
+  for (const items of [[tieA, tieB], [tieB, tieA]]) assert.deepEqual(linkedRead(linkedNode({ projectItems: boards(...items) })).linked.status, { name: "Done", color: "PURPLE", board: "Alpha" });
+});
+
+test("a board that is closed, has no status, has a status field of another kind, an unknown color or no name, or a card with no update time gives no status, the next board answers, and with none the state answers alone", () => {
+  const good = board("In Review", "PINK", "Good", { updatedAt: new Date(NOW - 7200000).toISOString() });
+  const bad = [
+    board("Done", "GREEN", "Shut", { project: { title: "Shut", closed: true } }), board("Done", "GREEN", "Gone", { project: null }), board("Done", "GREEN", "", {}),
+    board("Done", "GREEN", "Plain", { status: null }), board("Done", "GREEN", "Text", { status: { __typename: "ProjectV2ItemFieldTextValue", name: "Done", color: "GREEN" } }),
+    board("Done", "TEAL"), board("Done", "green"), board(" ", "GREEN"), board(null, "GREEN"), board("Done", "GREEN", "Late", { updatedAt: "soon" }), null,
+  ];
+  for (const one of bad) {
+    assert.equal(linkedRead(linkedNode({ projectItems: boards(one, good) })).linked.status.board, "Good", JSON.stringify(one));
+    assert.deepEqual(linkedRead(linkedNode({ projectItems: boards(one) })).linked, { number: 99, url: ISSUE_99, state: "open", status: null }, JSON.stringify(one));
+  }
+});
+
+test(`when GitHub held back boards beyond the first ${BOARDS}, or an error touches the boards, the status stays unknown and the state and every other fact still count`, () => {
+  const plain = linkedRead(linkedNode({ projectItems: boards(board("In Review", "PINK")) }));
+  const held = linkedRead(linkedNode({ projectItems: { totalCount: BOARDS + 1, nodes: [board("In Review", "PINK")] } }));
+  const touched = linkedRead(linkedNode({ projectItems: boards(board("In Review", "PINK")) }), [{ type: "FORBIDDEN", path: ["p0", "linked", "nodes", 0, "projectItems", "nodes", 0, "project"] }]);
+  for (const read of [held, touched]) assert.deepEqual(read, { ...plain, linked: { ...plain.linked, status: null } });
+});
+
+test("a linked issue with no accepted address, no known state and no status, or an error on its own fields, is left out of the details and every other fact still counts", () => {
+  const plain = linkedRead(linkedNode());
+  for (const linked of [linkedNode({ url: "javascript:alert(1)" }), linkedNode({ url: "https://github.com/acme/shop/issues/98" }), linkedNode({ number: "99" }), linkedNode({ state: "MERGED" }), { totalCount: 0, nodes: [] }, null, undefined, "x"]) {
+    const read = linkedRead(linked);
+    assert.equal(Object.hasOwn(read, "linked"), false, JSON.stringify(linked));
+    assert.deepEqual({ ...read, linked: plain.linked }, plain);
+  }
+  const broken = linkedRead(linkedNode(), [{ path: ["p0", "linked", "nodes", 0, "state"] }]);
+  assert.equal(Object.hasOwn(broken, "linked"), false);
+  assert.deepEqual({ ...broken, linked: plain.linked }, plain);
+});
+
+test("saved details keep the linked issue's state and status, drop a malformed one, and details saved by the installed version, with no linked issue, still load as before", () => {
+  const linked = { number: 99, url: ISSUE_99, state: "open", status: { name: "In Review", color: "PINK", board: "Code Commandos" } };
+  assert.deepEqual(detailOf(JSON.parse(JSON.stringify({ [SHOP_412]: { threads: 1, behind: 0, linked } })), SHOP_412).linked, linked);
+  assert.deepEqual(detailOf({ [SHOP_412]: { linked: { ...linked, state: null } } }, SHOP_412).linked, { ...linked, state: null });
+  assert.deepEqual(detailOf({ [SHOP_412]: { linked: { ...linked, status: { ...linked.status, color: "TEAL" } } } }, SHOP_412).linked, { ...linked, status: null });
+  for (const bad of [{ ...linked, url: "javascript:alert(1)" }, { ...linked, number: 98 }, { ...linked, state: "merged", status: null }, { ...linked, state: null, status: { name: "", color: "PINK", board: "x" } }, "linked", 7]) {
+    assert.equal(Object.hasOwn(detailOf({ [SHOP_412]: { threads: 1, linked: bad } }, SHOP_412), "linked"), false, JSON.stringify(bad));
+  }
+  assert.deepEqual(detailOf({ [SHOP_412]: { threads: 1, behind: 0, addressed: null, startedBy: null, parent: null, facts: null } }, SHOP_412), { threads: 1, behind: 0, addressed: null, startedBy: null, parent: null, facts: null });
+});
+
+test("the details query asks for the first linked issue's state and, unless told not to, its status on each of its first boards, and only reads", () => {
+  const prs = [{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }];
+  const withBoards = detailsQuery(prs), without = detailsQuery(prs, {}, false);
+  for (const query of [withBoards, without]) {
+    assert.equal((query.match(/ linked: closingIssuesReferences\(first: 1\) \{ nodes \{ number url state stateReason/g) ?? []).length, 2);
+    assert.doesNotMatch(query, /\b(mutation|subscription)\b/i);
+  }
+  assert.equal((withBoards.match(new RegExp(`projectItems\\(first: ${BOARDS}, includeArchived: false\\) \\{ totalCount nodes \\{ updatedAt project \\{ title closed \\} status: fieldValueByName\\(name: "Status"\\)`, "g")) ?? []).length, 2);
+  assert.ok(!without.includes("projectItems"));
+});
+
+test("a card's issue takes the read state and status only when the details name the same issue", () => {
+  const linked = { number: 99, url: ISSUE_99, state: "open", status: { name: "In Review", color: "PINK", board: "Code Commandos" } };
+  assert.deepEqual(withIssue(issue(99), linked), { ...issue(99), state: "open", status: linked.status });
+  for (const other of [{ ...linked, number: 98, url: "https://github.com/acme/shop/issues/98" }, { ...linked, url: "https://github.com/acme/web/issues/99" }, undefined]) assert.deepEqual(withIssue(issue(99), other), issue(99));
+  assert.equal(withIssue(null, linked), null);
+});
+
+const refusing = (calls) => {
+  const real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (command === "gh" && args[0] === "api" && /\bp0: node\(/.test(args[3] ?? "")) {
+      calls.push(args[3].includes("projectItems"));
+      if (args[3].includes("projectItems")) return { code: 1, stdout: JSON.stringify({ errors: [{ type: "INSUFFICIENT_SCOPES", locations: [{ line: 1, column: 1 }], message: "Your token has not been granted the required scopes to execute this query. The 'projectItems' field requires one of the following scopes: ['read:project']" }] }), stderr: "" };
+    }
+    return real(command, args, options);
+  };
+};
+
+test("with a login that lacks the project scope, the details query is asked once more without the boards, every card keeps its threads, behind base and the issue's state, and the boards are not asked again for an hour", async () => {
+  prs.feature = [open(412, { closingIssuesReferences: [issue(99)] })];
+  threads.PR_412 = { ...detail([false, true], 3), linked: linkedNode() };
+  const calls = [];
+  refusing(calls);
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  assert.deepEqual(calls, [true, false]);
+  const { threads: open1, behind, linked, facts } = store.get(DETAILS)[SHOP_412];
+  assert.deepEqual({ open1, behind, linked, oid: facts.oid }, { open1: 1, behind: 3, linked: { number: 99, url: ISSUE_99, state: "open", status: null }, oid: "c0ffee" });
+  draw(view);
+  assert.equal(globalThis.labels.get(`${CARD}-issue`), "Closes issue #99, open");
+  for (const later of [EVERY, 2 * EVERY, SCOPE_WAIT - 1]) {
+    Date.now = () => NOW + later;
+    await tick();
+    await tick();
+  }
+  assert.deepEqual(calls, [true, false, false, false, false]);
+  Date.now = () => NOW + SCOPE_WAIT + EVERY;
+  await tick();
+  await tick();
+  assert.deepEqual(calls.slice(5), [true, false]);
+});
+
+test("a card's issue badge names the status and its board in its tooltip and the status in its spoken label, falls back to the issue's state, and says neither while neither is known", async () => {
+  const linked = (extra) => ({ ...detail([false], 0), linked: linkedNode(extra) });
+  for (const [detailed, label, line] of [
+    [linked({ projectItems: boards(board("In Review", "PINK")) }), "Closes issue #99, In Review", "In Review on Code Commandos"],
+    [linked({}), "Closes issue #99, open", "Open"],
+    [linked({ state: "CLOSED", stateReason: "COMPLETED" }), "Closes issue #99, closed as completed", "Closed as completed"],
+    [linked({ state: "CLOSED", stateReason: "NOT_PLANNED" }), "Closes issue #99, closed as not planned", "Closed as not planned"],
+    [linked({ projectItems: boards(board(`Review\u202e\n${"x".repeat(80)}`, "PINK", `Board\u0007${"y".repeat(80)}`)) }), null, null],
+    [detail([false], 0), "Closes issue #99", null],
+    [{ ...detail([false], 0), linked: linkedNode({ projectItems: boards(board("In Review", "PINK")) }, 98) }, "Closes issue #99", null],
+  ]) {
+    prs.feature = [open(412, { closingIssuesReferences: [issue(99)] })];
+    threads.PR_412 = detailed;
+    store = new Map();
+    const { view, tick } = await mount();
+    await tick();
+    await tick();
+    draw(view);
+    const tip = globalThis.tips.get(`${CARD}-issue`), said = globalThis.labels.get(`${CARD}-issue`);
+    if (label === null) {
+      assert.ok(said.length < 80 && !/[\u202e\u0007\n]/.test(said) && said.startsWith("Closes issue #99, Review x"), said);
+      assert.ok(tip.split("\n").every((one) => one.length <= 120 && !/[\u202e\u0007]/.test(one)) && tip.split("\n")[1].includes(" on Board y"), tip);
+      continue;
+    }
+    assert.equal(said, label);
+    assert.equal(tip, ["Closes issue #99 in acme/shop", line, OPEN_TIP].filter(Boolean).join("\n"));
+    assert.ok(globalThis.labels.get(CARD).includes(label.replace("Closes", "closes")), globalThis.labels.get(CARD));
+  }
+});
+
+test("on both Glass themes the issue badge fills with a color of its own for each board status color, open shares the green status's fill, completed the purple's and not planned and duplicate the gray's, an unknown issue keeps no fill, and its number and icon pass 4.5:1 on every fill", () => {
+  Object.assign(globalThis, { ids: [], texts: [], labels: new Map(), tips: new Map(), logs: new Map() });
+  const badge = (t, issueState, id) => {
+    issueBadge(t, { ...issue(99), ...issueState }, id);
+    return globalThis.logs.get(id);
+  };
+  for (const name of ["light", "dark"]) {
+    const t = fullTheme(name), fills = new Map();
+    for (const color of COLORS) {
+      const log = badge(t, { state: "open", status: { name: "x", color, board: "b" } }, `${name}-${color}`), fill = fillOf(log);
+      fills.set(color, fill);
+      const seen = painted(log, t.surface);
+      assert.ok(fill && seen.texts.length && seen.marks.length, `${name} ${color}`);
+      for (const [ink, ground] of [...seen.texts, ...seen.marks]) assert.ok(contrast(ink, ground) >= 4.5, `${name} ${color}: ${ink} on ${ground} is ${contrast(ink, ground).toFixed(2)}:1`);
+    }
+    assert.equal(new Set(fills.values()).size, COLORS.length, name);
+    for (const [state, color] of [["open", "GREEN"], ["completed", "PURPLE"], ["not_planned", "GRAY"], ["duplicate", "GRAY"]]) assert.equal(fillOf(badge(t, { state, status: null }, `${name}-${state}`)), fills.get(color), `${name} ${state}`);
+    assert.equal(fillOf(badge(t, {}, `${name}-unknown`)), undefined, name);
+  }
 });

@@ -107,6 +107,11 @@ const TONES = {
   light: { approved: "#1a7f37", changes: "#cf222e", commented: "#0969da", waiting: "#b88700", addressed: "#59636e" },
   dark: { approved: "#3fb950", changes: "#f85149", commented: "#4493f8", waiting: "#d29922", addressed: "#9198a1" },
 };
+const BOARD_TONES = {
+  light: { GRAY: "#59636e", BLUE: "#0969da", GREEN: "#1a7f37", YELLOW: "#9a6700", ORANGE: "#bc4c00", RED: "#cf222e", PINK: "#bf3989", PURPLE: "#8250df" },
+  dark: { GRAY: "#9198a1", BLUE: "#4493f8", GREEN: "#3fb950", YELLOW: "#d29922", ORANGE: "#db6d28", RED: "#f85149", PINK: "#db61a2", PURPLE: "#ab7df8" },
+};
+const ISSUE_STATE = { open: ["open", "GREEN"], completed: ["closed as completed", "PURPLE"], not_planned: ["closed as not planned", "GRAY"], duplicate: ["closed as duplicate", "GRAY"] };
 const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1, STEP = RING_BOX - OVERLAP, TIGHTEST = 3;
 const MARK = 13, DIGIT = 6.5, SIGN = 6.7, SPACE = 2.8, PILL_PAD = 5, ISSUE_PAD = 4, ISSUE_ICON = 9, ISSUE_GAP = 3;
 const PHOTO = RING_BOX - 2 * (STATUS_RING + PHOTO_GAP);
@@ -135,8 +140,14 @@ export function prPill(t, pr, id, more = 0) {
     .accessibility_label(prLabel(pr)).child(pillText(pr, more));
 }
 
+const issueTone = (t, issue) => {
+  const color = issue.status?.color ?? ISSUE_STATE[issue.state]?.[1];
+  return color ? BOARD_TONES[dark(grounded(t).background) ? "dark" : "light"][color] ?? null : null;
+};
+
 export function issueBadge(t, issue, id) {
-  return h_flex().id(id).flex_none().gap(ISSUE_GAP).px(ISSUE_PAD).rounded(8).border_1().border_color(t.border).items_center().text_size(10).font_semibold().text_color(t.dim)
+  const fill = issueTone(t, issue);
+  return h_flex().id(id).flex_none().gap(ISSUE_GAP).px(ISSUE_PAD).rounded(8).border_1().border_color(fill ?? t.border).when(Boolean(fill), el => el.bg(fill)).items_center().text_size(10).font_semibold().text_color(fill ? markInk(fill) : t.dim)
     .accessibility_label(issueLabel(issue)).child(svg("mods/glass-sidebar/circle-dot.svg").size(ISSUE_ICON).flex_none()).child(`#${issue.number}`);
 }
 
@@ -203,7 +214,7 @@ export function pullMark(t, kind, words, id, tip = words) {
   return div().id(id).flex_none().accessibility_label(words).tooltip(tip).child(svg(`mods/glass-sidebar/${icon}.svg`).size(MARK).flex_none().text_color(typeof tone === "function" ? tone(t) : t[tone]));
 }
 export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(pr.behind, "commit")} behind ${pr.base ?? "base"}` : `up to date with ${pr.base ?? "base"}`;
-export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;
+export const issueWords = pr => pr.issue ? [`closes issue #${pr.issue.number}`, issueStatus(pr.issue)].filter(Boolean).join(", ") : null;
 export const assignedWords = pr => pr.assignees?.length ? `assigned to ${pr.assignees.join(", ")}` : null;
 
 const SHOWN = 3, LINE = 120, NAME = 40;
@@ -242,8 +253,11 @@ function startedWords({ people, unknown }) {
 }
 export const threadsTip = pr => tip([upper(threadWords(pr)).replace("thread", "review thread"), ...(startedIn(pr) ? startedWords(pr.startedBy) : [])]);
 const repoIn = url => url.split("/").slice(3, 5).join("/");
-export const issueLabel = issue => `Closes issue #${issue.number}`;
-export const issueTip = issue => tip([`Closes issue #${issue.number} in ${repoIn(issue.url)}`, OPEN_TIP]);
+const statusName = issue => issue.status ? plain(issue.status.name, NAME) : "";
+export const issueStatus = issue => statusName(issue) || (ISSUE_STATE[issue.state]?.[0] ?? null);
+const issueStatusLine = issue => statusName(issue) ? `${statusName(issue)} on ${plain(issue.status.board, NAME) || "a project board"}` : upper(issueStatus(issue));
+export const issueLabel = issue => [`Closes issue #${issue.number}`, issueStatus(issue)].filter(Boolean).join(", ");
+export const issueTip = issue => tip([`Closes issue #${issue.number} in ${repoIn(issue.url)}`, issueStatusLine(issue), OPEN_TIP]);
 
 export function prTip(pr, extra = []) {
   return tip([upper(prLabel(pr)), pr.branch && pr.base ? `${pr.branch} into ${pr.base}` : pr.base ? `Into ${pr.base}` : null,
