@@ -70,6 +70,15 @@ that contract.
     the clipboard, without the fence. A shell command and its output each
     have their own, and output copies whole even when it shows cut. The
     button says "Copied", with a check icon, for a moment.
+  - A click on a link in a message opens it in your default browser when
+    it is an `http://` or `https://` address with a host. This holds in
+    your prompts, Claude's replies, tool calls, sub-agents and every other
+    message text. A link with another scheme, such as `file:`, `mailto:`
+    or an app's own scheme, a relative or file path, and a malformed
+    address open nothing, because a reply can carry a link from a page
+    Claude read. An address with a space, a control character or a
+    character that reorders text opens nothing either. When an allowed
+    link does not open, an error notice names it.
   - Text you can read in a message can be highlighted: your prompts,
     Claude's replies, code blocks, thinking, a tool call's details,
     errors, answered questions, and the notices above the message box

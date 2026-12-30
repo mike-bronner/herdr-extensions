@@ -33,7 +33,7 @@ import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, men
 import { Blocks } from "./blocks.js";
 import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton, usageShown } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
-import { gitFacts, linkable, panelKey, plain, sessionFacts, statFacts } from "./session.js";
+import { gitFacts, linkable, panelKey, plain, sessionFacts, statFacts, webLink } from "./session.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
 import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, codeType, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, imagePaths, indexOf, inert, keyAction, literal, literalLines, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
@@ -194,7 +194,16 @@ const copySelected = (selection, cx) => {
   if (text.trim() && settings()?.copy_on_select !== false) cx.write_to_clipboard(text);
 };
 
-const prose = (id, markdown, size) => TextView.markdown(id, inert(markdown)).raw_html(false).on_link_click(() => {})
+const openLink = (url, cx) => {
+  const link = webLink(url);
+  if (!link) return;
+  cx.spawn(async () => {
+    const opened = await exec("/usr/bin/open", [link], { timeout: OPEN_MS }).catch(() => null);
+    if (opened?.code !== 0) notify({ title: "Agent chat", body: `The link ${plain(link)} could not be opened.`, level: "error" });
+  });
+};
+
+const prose = (id, markdown, size) => TextView.markdown(id, inert(markdown)).raw_html(false).on_link_click(openLink)
   .text_size(size).w_full().min_w(0).scrollable(false).selectable(true).on_selection_change(copySelected);
 
 const plainText = (id, text, size) => prose(id, literal(say(text)), size);

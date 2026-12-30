@@ -14,6 +14,15 @@ export const plain = (text) => (typeof text === "string" ? text.replace(BIDI, ""
 
 export const prLink = (url) => typeof url === "string" && /^https:\/\/[\x21-\x7e]+$/.test(url);
 
+export function webLink(value) {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value) || /\s/.test(value) || plain(value) !== value) return null;
+  try {
+    return new URL(value).hostname ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function sessionFacts(chat) {
   return FACTS.map(([key, label]) => ({ key, label, value: plain(chat?.[key]), link: key === "folder" && linkable(chat?.[key], chat?.machine) })).filter((fact) => fact.value);
 }

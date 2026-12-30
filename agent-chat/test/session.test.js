@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gitFacts, linkable, panelKey, plain, prLink, prOf, sessionFacts, statFacts, upstreamOf } from "../mods/agent-chat/session.js";
+import { gitFacts, linkable, panelKey, plain, prLink, prOf, sessionFacts, statFacts, upstreamOf, webLink } from "../mods/agent-chat/session.js";
 
 const keys = (facts) => facts.map((fact) => fact.key);
 
@@ -75,6 +75,11 @@ test("only an https link of printable ASCII can be opened", () => {
   for (const url of ["http://github.com/a/b/pull/1", "file:///etc/passwd", "javascript:alert(1)", "https://", "https://github.com/a b", "https://github.com/a\u202eb", "https://g\u00edthub.com/a", " https://github.com/a", "-a https://x", null, 42]) assert.equal(prLink(url), false, String(url));
   assert.equal(prOf({ ...PR, url: "http://github.com/acme/repo/pull/42" }).url, null);
   assert.equal(prOf({ ...PR, url: "http://github.com/acme/repo/pull/42" }).title, PR.title, "the title still shows, as text");
+});
+
+test("a message link opens only as an http or https address with a host, given back as it came", () => {
+  for (const url of ["http://example.com", "https://example.com/a?b=1#c", "HTTPS://Example.com:8443/x", "http://127.0.0.1:8080/", "https://xn--bcher-kva.example/%E2%80%AE"]) assert.equal(webLink(url), url, url);
+  for (const url of ["file:///etc/passwd", "mailto:a@b.test", "javascript:alert(1)", "data:text/html,x", "vscode://file/x", "ftp://example.com", "/abs/path", "relative/path", "#top", "", "https://", "http://", "http://[::1", "https://exa mple.com", "https://example.com\t", " https://example.com", "https://example.com/\u0000", "https://example.com/\u0085", "https://example.com/\u2028", "https://example.com/\u202eb", "https://example.com/\u2066", "-a https://example.com", null, undefined, 42, {}, ["https://example.com"]]) assert.equal(webLink(url), null, JSON.stringify(url));
 });
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, at) => String.fromCodePoint(from + at));

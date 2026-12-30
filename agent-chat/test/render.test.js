@@ -720,18 +720,78 @@ test("a prompt whose command is missing or not text shows its text as before", (
   }
 });
 
-test("every markdown view keeps raw HTML off and links inert, code blocks included", () => {
+const linkHost = (answer = async () => ({ code: 0, stdout: "", stderr: "" })) => {
+  const seen = { ran: [], notices: [] };
+  reset({ exec: (...args) => { seen.ran.push(args); return answer(); }, notify: (note) => seen.notices.push(note) });
+  return seen;
+};
+
+async function clickLink(node, url) {
+  const handler = node.calls.find(([name]) => name === "on_link_click")?.[1];
+  assert.equal(typeof handler, "function", node.args[0]);
+  const tasks = [];
+  handler(url, { spawn: (task) => tasks.push(task()) });
+  await Promise.all(tasks);
+  return tasks.length;
+}
+
+const WEB = "https://tracker.test/a/b?c=1&d=%20#e";
+const OPENED = (url) => [["/usr/bin/open", [url], { timeout: 10000 }]];
+const linkViews = () => {
   const list = [
     { id: "a-code", kind: "reply", display: "expanded", summary: "Try", detail: "<b>x</b> [link](https://tracker.test)\n```sh\nnpm test\n```" },
     { id: "b-cmd", kind: "prompt", display: "expanded", summary: "! ls", detail: "! ls", command: "ls", output: { text: "a", error: "" } },
     { id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls", description: "List `it`" }, result: "a", status: "done", loaded: "```\nx\n```" },
   ];
   const trees = [descendants(render({ cards: [] }).render()), descendants(drawCalls({ list, open: ["c-sh"] }).view.render())];
-  const views = trees.flat().filter((node) => node.kind === "markdown");
-  assert.ok(views.some((node) => node.args[0].startsWith("code-md-")), "code blocks are among them");
+  return trees.flat().filter((node) => node.kind === "markdown");
+};
+const replyView = () => linkViews().find((node) => node.args[0] === "md-a1");
+
+test("every markdown view keeps raw HTML off and opens a clicked web link once in the browser, code blocks, open tool rows and sub-agent results included", async () => {
+  const seen = linkHost();
+  const views = linkViews();
+  const ids = views.map((node) => node.args[0]);
+  for (const id of ["md-a1", "md-g1/g1a", "plain-md-g1-", "code-md-", "detail-md-c-sh"]) assert.ok(ids.some((each) => each.startsWith(id)), `${id} in ${JSON.stringify(ids)}`);
   for (const node of views) {
     assert.ok(node.calls.some(([name, value]) => name === "raw_html" && value === false), node.args[0]);
-    assert.ok(node.calls.some(([name, handler]) => name === "on_link_click" && typeof handler === "function"), node.args[0]);
+    seen.ran.length = 0;
+    assert.equal(await clickLink(node, WEB), 1, node.args[0]);
+    assert.deepEqual(seen.ran, OPENED(WEB), node.args[0]);
+  }
+  assert.deepEqual(seen.notices, []);
+});
+
+test("a clicked http link opens as given, upper-case scheme and port included", async () => {
+  const seen = linkHost();
+  const node = replyView();
+  for (const url of ["http://example.com", "HTTPS://Example.com:8443/x", "http://127.0.0.1:8080/"]) {
+    seen.ran.length = 0;
+    await clickLink(node, url);
+    assert.deepEqual(seen.ran, OPENED(url), url);
+  }
+  assert.deepEqual(seen.notices, []);
+});
+
+test("a clicked link with another scheme, a path, a malformed address or a value that is not text opens nothing and throws nothing", async () => {
+  const seen = linkHost();
+  const node = replyView();
+  seen.ran.length = 0;
+  const refused = ["file:///etc/passwd", "mailto:a@b.test", "javascript:alert(1)", "vscode://file/x", "ftp://example.com", "x-apple.systempreferences:", "/abs/path", "relative/path", "./x", "#top", "", "https://", "http://", "http://[::1", "https://exa mple.com", " https://example.com", "https://example.com\n", "https://example.com/\u0000", "https://example.com/\u202eb", "-a https://example.com", null, undefined, 42, {}, ["https://example.com"]];
+  for (const url of refused) assert.equal(await clickLink(node, url), 0, String(url));
+  assert.deepEqual(seen.ran, []);
+  assert.deepEqual(seen.notices, []);
+});
+
+test("an allowed link that does not open posts an error notice that names the link, with no control or bidi character in it", async () => {
+  for (const answer of [async () => ({ code: 1, stdout: "", stderr: "no" }), async () => { throw new Error("no open"); }]) {
+    const seen = linkHost(answer);
+    const node = replyView();
+    seen.ran.length = 0;
+    await clickLink(node, WEB);
+    assert.deepEqual(seen.ran, OPENED(WEB));
+    assert.deepEqual(seen.notices, [{ title: "Agent chat", body: `The link ${WEB} could not be opened.`, level: "error" }]);
+    assert.doesNotMatch(seen.notices[0].body, /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/);
   }
 });
 
@@ -761,7 +821,7 @@ test("a reply that names an image path reserves no thumbnail, and a prompt with 
   assert.equal(count("b-prompt"), 1);
 });
 
-test("the Ended bar's unsent text copies whole, without the fence, and its view keeps raw HTML off and links inert", () => {
+test("the Ended bar's unsent text copies whole, without the fence, and its view keeps raw HTML off and opens web links", async () => {
   const text = `${"x".repeat(600)}\n<b>y</b>`;
   const { view } = open({ cards: [] });
   view.chat = { ...view.chat, end: { kind: "ended", reason: "session-not-found", unsent: [{ qid: null, text, paths: ["/work/a.md"] }] } };
@@ -773,7 +833,10 @@ test("the Ended bar's unsent text copies whole, without the fence, and its view 
   assert.deepEqual(cx.copied, [`${text}\n/work/a.md`]);
   const md = nodes.find((node) => node.kind === "markdown" && node.args[0] === "code-md-chat-ended-unsent-0");
   assert.ok(md.calls.some(([name, value]) => name === "raw_html" && value === false));
-  assert.ok(md.calls.some(([name, handler]) => name === "on_link_click" && typeof handler === "function"));
+  const seen = { ran: [] };
+  host.exec = (...args) => { seen.ran.push(args); return Promise.resolve({ code: 0 }); };
+  assert.equal(await clickLink(md, WEB), 1);
+  assert.deepEqual(seen.ran, OPENED(WEB));
 });
 
 const SYMBOLS = /[\p{Extended_Pictographic}\u2022\u00D7\u25A0-\u25FF\u2600-\u27BF]/u;
