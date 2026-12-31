@@ -1,10 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, hangsOnBranch, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
+import { COLORS, EDGE, FILTERS, Kept, PILL, Same, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, hangsOnBranch, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueCard, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, countPill, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { BRANCHES, Branches, Checkouts, Worktrees, branchHere, localBranches, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, heldConflicts, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts, withIssue } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, heldConflicts, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withDetails, withFacts, withIssue } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { MERGES, Merges, mergeClones, mergeFor, mergesOf } from "./merges.js";
@@ -166,7 +166,9 @@ export default class GlassSidebar extends View {
     this.working = new Set();
     this.choice = 0;
     this.answered = false;
-    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf), merges: new Kept(mergesOf), held: new Kept(localBranches), picked: new Kept(saved => ({ ready: Array.isArray(saved), all: listed(saved, home()) })) };
+    this.same = { search: new Same(), details: new Same(), own: new Same() };
+    this.worn = { found: new WeakMap(), own: new WeakMap() };
+    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details: this.sameDetails(details) })), pulls: new Kept(raw => ({ raw })), search: new Kept(saved => this.samePulls(searchOf(saved))), clones: new Kept(clonesOf), merges: new Kept(mergesOf), held: new Kept(localBranches), picked: new Kept(saved => ({ ready: Array.isArray(saved), all: listed(saved, home()) })) };
     this.matches = new Matches();
     this.dressed = 0;
     this.gathered = 0;
@@ -217,6 +219,7 @@ export default class GlassSidebar extends View {
         this.look(cx);
         this.pull(cx);
         if (this.part === "list") this.start(cx);
+        this.ready();
       });
     }
     if (this.part === "peek") return;
@@ -239,18 +242,36 @@ export default class GlassSidebar extends View {
     return window()?.visible !== false && (stopped ? now - this.triedAt >= AGAIN : now - this.drewAt >= MINUTE);
   }
 
+  readied(task) {
+    return async cx => {
+      await task(cx);
+      this.ready();
+    };
+  }
+
+  ready() {
+    if (this.part !== "list" || window()?.visible === false) return;
+    const { data } = this.data(), project = projectOf(), rail = collapsed(layout());
+    this.order(data, rail ? new Set() : foldedSections());
+    this.arranged(data, filterOf(), project);
+    this.others(data, project);
+    if (rail) return;
+    this.projectsOf(data, project);
+    this.counts(data, project);
+  }
+
   look(cx) {
     const where = places(spaces(), livePanes()), repos = new Map();
-    for (const place of this.git.take(where, Date.now())) cx.spawn(async cx => {
+    for (const place of this.git.take(where, Date.now())) cx.spawn(this.readied(async cx => {
       if (await this.git.look(place)) cx.notify();
-    });
+    }));
     for (const { machine, cwd, key } of where.values()) {
       const c = this.git.at(key);
       if (c && !repos.has(c.repo)) repos.set(c.repo, { key: c.repo, machine, cwd });
     }
-    for (const repo of this.trees.take(repos, Date.now())) cx.spawn(async cx => {
+    for (const repo of this.trees.take(repos, Date.now())) cx.spawn(this.readied(async cx => {
       if (await this.trees.look(repo)) cx.notify();
-    });
+    }));
   }
 
   machineOf(card) {
@@ -275,10 +296,10 @@ export default class GlassSidebar extends View {
       if (JSON.stringify(shown) !== JSON.stringify(shared(PULLS) ?? {})) save(PULLS, shown);
     };
     if (!wanted.length) publish();
-    for (const head of wanted) cx.spawn(async () => {
+    for (const head of wanted) cx.spawn(this.readied(async () => {
       await this.pulls.look(head, () => [...this.search.shown().mine, ...this.search.shown().review]);
       publish();
-    });
+    }));
     const shareSearch = () => {
       const found = this.search.shown();
       if (JSON.stringify(found) !== JSON.stringify(shared(SEARCH) ?? {})) save(SEARCH, found);
@@ -294,25 +315,25 @@ export default class GlassSidebar extends View {
     };
     const loading = KINDS.find(kind => moreOf(shared(MORE))[kind] === "loading" && this.search.after[kind] !== undefined);
     if (loading && this.search.after[loading] === null) settleMore([loading], () => null);
-    else if (loading && this.search.take()) cx.spawn(async () => {
+    else if (loading && this.search.take()) cx.spawn(this.readied(async () => {
       const done = await this.search.more(loading, () => Object.values(this.pulls.shown()));
       shareSearch();
       if (done) this.details.at = null;
       settleMore([loading], () => done ? null : "failed");
-    });
-    if (this.search.due(Date.now())) cx.spawn(async () => {
+    }));
+    if (this.search.due(Date.now())) cx.spawn(this.readied(async () => {
       const done = await this.search.look(() => Object.values(this.pulls.shown()));
       shareSearch();
       if (done) settleMore(KINDS, state => state === "failed" ? null : state);
       else settleMore(KINDS.filter(kind => this.search.after[kind] === undefined), state => state === "loading" ? "failed" : state);
-    });
+    }));
     this.ask(cx);
     this.fetchFaces(cx);
-    if (this.clones.due(Date.now())) cx.spawn(async () => {
+    if (this.clones.due(Date.now())) cx.spawn(this.readied(async () => {
       await this.clones.look(home());
       const found = this.clones.shown();
       if (this.clones.scanned && JSON.stringify(found) !== JSON.stringify(shared(CLONES))) save(CLONES, found);
-    });
+    }));
     const shareMerges = () => {
       const shown = this.merges.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(MERGES) ?? {})) save(MERGES, shown);
@@ -321,16 +342,16 @@ export default class GlassSidebar extends View {
     const feed = this.data().data.feed, jobs = this.merges.due(feed.map(card => ({ pr: card.pr, clones: mergeClones(card) })), Date.now());
     if (this.search.shown().me) this.merges.keep(known);
     shareMerges();
-    for (const job of jobs) cx.spawn(async () => {
+    for (const job of jobs) cx.spawn(this.readied(async () => {
       await this.merges.look(job);
       shareMerges();
-    });
+    }));
     const shareBranches = () => save(BRANCHES, this.branches.shown()), reads = new Map();
     for (const card of feed) if (hangsOnBranch(card)) for (const { path, common } of card.homes ?? []) if (!reads.has(common)) reads.set(common, { key: common, machine: null, cwd: path });
     if (this.branches.keep(new Set([...reads.keys(), ...this.kept.clones.of(stampOf(CLONES), () => shared(CLONES)).map(c => c.common)]))) shareBranches();
-    for (const clone of this.branches.take(reads, Date.now())) cx.spawn(async () => {
+    for (const clone of this.branches.take(reads, Date.now())) cx.spawn(this.readied(async () => {
       if (await this.branches.look(clone)) shareBranches();
-    });
+    }));
   }
 
   act(card) {
@@ -353,7 +374,7 @@ export default class GlassSidebar extends View {
     for (const [url, saved] of Object.entries(openingOf())) {
       if (opened(saved) || asking(saved) || this.working.has(url)) continue;
       this.working.add(url);
-      cx.spawn(async cx => {
+      cx.spawn(this.readied(async cx => {
         const ask = askOf(saved);
         let made = false, overlay = null;
         try {
@@ -380,7 +401,7 @@ export default class GlassSidebar extends View {
         else delete rest[url];
         save(OPENING, rest);
         cx.notify();
-      });
+      }));
     }
   }
 
@@ -394,24 +415,25 @@ export default class GlassSidebar extends View {
 
   ask(cx) {
     const found = this.search.shown(), local = Object.values(this.pulls.shown()), asked = askable([...local, ...found.mine, ...found.review]);
-    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now(), local)) return;
-    const groups = batches(askable([...local, ...found.mine.slice(0, CAP), ...found.review.slice(0, CAP)]), asked);
-    cx.spawn(async () => {
-      await this.details.look(groups, shared(DETAILS));
+    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now(), asked)) return;
+    cx.spawn(this.readied(async () => {
+      await this.details.look(batches(asked), shared(DETAILS), this.details.asking, found.me, new Set(found.review.map(pr => pr.url)));
       const shown = this.details.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) save(DETAILS, shown);
-    });
+      this.search.settle(shown);
+      if (JSON.stringify(this.search.shown()) !== JSON.stringify(shared(SEARCH) ?? {})) save(SEARCH, this.search.shown());
+    }));
   }
 
   fetchFaces(cx) {
     const found = this.search.shown(), all = [...Object.values(this.pulls.shown()), ...found.mine, ...found.review];
     const later = Object.values(this.details.shown()).flatMap(d => Array.isArray(d?.facts?.reviewers) ? d.facts.reviewers : []);
     const logins = new Set([...all.flatMap(pr => [...pr.reviewers, { name: pr.author }]), ...later].map(loginOf).filter(Boolean));
-    for (const login of this.avatars.due(logins, Date.now())) cx.spawn(async () => {
+    for (const login of this.avatars.due(logins, Date.now())) cx.spawn(this.readied(async () => {
       await this.avatars.fetch(login);
       const shown = this.avatars.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(AVATARS) ?? {})) save(AVATARS, shown);
-    });
+    }));
   }
 
   close() {
@@ -914,7 +936,7 @@ export default class GlassSidebar extends View {
 
   filters(t, data, colors, where) {
     const filter = filterOf(), project = projectOf(), full = Boolean(data.feed.length || data.agents.length || project !== null);
-    this.options = [{ name: null, space: null }, ...this.per(data, JSON.stringify(["projects", project]), () => projects(data, project))];
+    this.options = [{ name: null, space: null }, ...this.projectsOf(data, project)];
     this.here = this.current(data, where);
     if (this.menu === "worktree" && !this.here) this.menu = false;
     this.actions = ACTIONS.map(a => ({ ...a, words: a.key === "other" ? "Other project" : `${a.label} of ${this.here?.name}` }));
@@ -1065,6 +1087,10 @@ export default class GlassSidebar extends View {
     return this.per(data, JSON.stringify(["arrange", filter, project]), () => arrange(data, filter, project));
   }
 
+  projectsOf(data, project) {
+    return this.per(data, JSON.stringify(["projects", project]), () => projects(data, project));
+  }
+
   others(data, project) {
     return this.per(data, JSON.stringify(["others", project]), () => inProject(data.cards, project));
   }
@@ -1081,28 +1107,49 @@ export default class GlassSidebar extends View {
   }
 
   heldKeys(now = Date.now()) {
-    const pulls = this.kept.pulls.of(stampOf(PULLS), () => shared(PULLS));
-    return Object.entries(pulls.raw && typeof pulls.raw === "object" ? pulls.raw : {}).filter(([, pr]) => holdsAt(pr, now)).map(([key]) => key).join("\n");
+    const pulls = this.kept.pulls.of(stampOf(PULLS), () => shared(PULLS)), search = this.kept.search.of(stampOf(SEARCH), () => shared(SEARCH));
+    const all = [...Object.entries(pulls.raw && typeof pulls.raw === "object" ? pulls.raw : {}), ...[...search.mine, ...search.review].map(pr => [pr.url, pr])];
+    return all.filter(([, pr]) => holdsAt(pr, now)).map(([key]) => key).join("\n");
   }
 
   saved() {
     const all = shared(STAMPS), at = key => stampOf(key, all), now = Date.now(), held = this.heldNow = this.heldKeys(now);
     const looks = this.kept.looks.of(`${at(AVATARS)}:${at(DETAILS)}`, () => [shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(at(PULLS), () => shared(PULLS)), search = this.kept.search.of(at(SEARCH), () => shared(SEARCH));
-    if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls || this.ownPulls.search !== search || this.ownPulls.held !== held) this.ownPulls = { looks, pulls, search, held, by: new Map() };
-    if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false)), review: search.review.map(pr => this.dress(pr, looks, false)) } };
+    if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls || this.ownPulls.search !== search || this.ownPulls.held !== held) {
+      this.ownPulls = { looks, pulls, search, held, by: new Map() };
+      this.same.own.turn();
+    }
+    if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search || this.foundPulls.held !== held) this.foundPulls = { looks, search, held, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false, now)), review: search.review.map(pr => this.dress(pr, looks, false, now)) } };
     const by = this.ownPulls.by, prOf = (repo, branch) => {
       const key = headKey(repo, branch);
-      if (!by.has(key)) by.set(key, this.dress(withConflicts(pullOf(pulls.raw, repo, branch), [...search.mine, ...search.review]), looks, true, now));
+      if (!by.has(key)) by.set(key, this.dress(this.same.own.of(key, withConflicts(pullOf(pulls.raw, repo, branch), [...search.mine, ...search.review])), looks, true, now));
       return by.get(key);
     };
     return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(at(CLONES), () => shared(CLONES)), merges: this.kept.merges.of(at(MERGES), () => shared(MERGES)), branches: this.kept.held.of(at(BRANCHES), () => shared(BRANCHES)), stamps: [...[AVATARS, DETAILS, PULLS, SEARCH, CLONES, OPENING, MERGES, BRANCHES].map(at), held] };
   }
 
+  samePulls(found) {
+    this.same.search.turn();
+    const same = pr => this.same.search.of(pr.url, pr);
+    return { ...found, mine: found.mine.map(same), review: found.review.map(same) };
+  }
+
+  sameDetails(details) {
+    if (!details || typeof details !== "object" || Array.isArray(details)) return details;
+    this.same.details.turn();
+    return Object.fromEntries(Object.entries(details).map(([url, seen]) => [url, this.same.details.of(url, seen)]));
+  }
+
   dress(pr, { faces, details }, branch, now = Date.now()) {
     if (!pr) return pr;
+    const worn = this.worn[branch ? "own" : "found"], last = worn.get(pr), held = holdsAt(pr, now);
+    const raw = details && typeof details === "object" && typeof pr.url === "string" && Object.hasOwn(details, pr.url) ? details[pr.url] : undefined;
+    if (last && last.raw === raw && last.held === held && last.faces.every(([who, face]) => avatarOf(faces, who) === face)) return last.value;
     this.dressed++;
-    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? heldConflicts(withFacts(pr, facts, holding(pr, facts, asked, now)), now) : pr;
-    return { ...known, ...seen, issue: withIssue(known.issue, linked), authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: known.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
+    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? heldConflicts(withFacts(pr, facts, holding(pr, facts, asked, now)), now) : withDetails(pr, facts, now);
+    const author = { name: pr.author }, value = { ...known, ...seen, issue: withIssue(known.issue, linked), authorAvatar: avatarOf(faces, author), reviewers: known.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
+    worn.set(pr, { raw, held, faces: [author, ...known.reviewers].map(who => [who, avatarOf(faces, who)]), value });
+    return value;
   }
 
   order(data, folds = new Set()) {

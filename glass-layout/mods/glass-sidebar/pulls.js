@@ -6,9 +6,10 @@ export const PULLS = "glass-sidebar.pulls";
 export const SEARCH = "glass-sidebar.search";
 export const DETAILS = "glass-sidebar.details";
 export const MORE = "glass-sidebar.more";
-export const CAP = 20;
+export const CAP = 100;
 export const MOST = 1000;
-export const BATCH = 2 * CAP;
+export const BATCH = 10;
+export const AT_ONCE = 3;
 export const KINDS = ["mine", "review"];
 export const STATES = ["approved", "changes", "commented", "waiting"];
 export const CHECKS = ["passing", "failing", "running", "none"];
@@ -22,11 +23,11 @@ const GATE = `baseRef { target { oid } ${RULES}} repository { defaultBranchRef {
   + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
 const GATED = ["baseRef", "repository", "pushers"];
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt headRefOid additions deletions mergeable "
-  + `${REVIEWS}${GATE}closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } ${REQUESTS}${COMMITS}`;
-const FACTS = ` updatedAt headRefOid author { login } ${REVIEWS}${GATE}${REQUESTS}${COMMITS}`;
+  + "closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } }";
+const FACTS = ` updatedAt headRefOid reviewDecision author { login } ${REVIEWS}${GATE}${REQUESTS}${COMMITS}`;
 const TIMELINE = " timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Team { name } } } ... on ReadyForReviewEvent { createdAt } } }";
 const WORDS = { mine: "author:@me", review: "review-requested:@me" };
-const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE}${kind === "review" ? TIMELINE : ""} } } }`;
+const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE} } } }`;
 export const QUERY = `query { viewer { login } mine: ${find("mine")} review: ${find("review")} }`;
 export const PAGES = Object.fromEntries(KINDS.map(kind => [kind, `query($after: String) { page: ${find(kind, ", after: $after")} }`]));
 const THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved } }";
@@ -39,8 +40,9 @@ export const BOARDS = 20;
 export const COLORS = ["GRAY", "BLUE", "GREEN", "YELLOW", "ORANGE", "RED", "PINK", "PURPLE"];
 const PROJECTS = ` projectItems(first: ${BOARDS}, includeArchived: false) { totalCount nodes { updatedAt project { title closed } status: fieldValueByName(name: "Status") { __typename ... on ProjectV2ItemFieldSingleSelectValue { name color } } } }`;
 const LINKED = projects => ` linked: closingIssuesReferences(first: 1) { nodes { number url state stateReason title } }${projects ? ` boards: closingIssuesReferences(first: 1) { nodes { number url${PROJECTS} } }` : ""}`;
-const ASK = (pr, i, seen, projects) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${addressable(pr) || detailOf(seen, pr.url).threads > 0 ? STARTERS : ""}${PARENT}${LINKED(projects)}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
-export const detailsQuery = (prs, seen = {}, projects = true) => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map((pr, i) => ASK(pr, i, seen, projects)).join(" ")} }`;
+const starting = (pr, known) => addressable(pr) || addressable(known.facts) || known.threads > 0;
+const ASK = (pr, i, seen, projects, review) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${FACTS}${review.has(pr.url) ? TIMELINE : ""}${starting(pr, detailOf(seen, pr.url)) ? STARTERS : ""}${PARENT}${LINKED(projects)}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
+export const detailsQuery = (prs, seen = {}, projects = true, review = new Set()) => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map((pr, i) => ASK(pr, i, seen, projects, review)).join(" ")} }`;
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
 const ISSUE = /^https:\/\/[^\s/?#@\\]+\/[^\s/?#]+\/[^\s/?#]+\/issues\/(\d+)$/;
 const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented" };
@@ -228,28 +230,24 @@ function requestedOf(node, me) {
 }
 
 const trunkOf = node => named(node?.repository?.trunk?.name);
-const headed = (node, me, broken = false) => {
-  const pr = readOne(flat(node), node ? { ...extrasOf(node), quorum: quorumOf(node, broken), mustPass: mustPassOf(node, broken), trunk: trunkOf(node) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
-  return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }), ...(oidOf(node.baseRef?.target?.oid) && { baseOid: node.baseRef.target.oid }) };
+const headed = node => {
+  const pr = readOne(flat(node)), head = headOf(node?.headRepository?.nameWithOwner);
+  return pr && { ...pr, ...(head && { head }) };
 };
 
 const trunkAt = (path, at) => path[at] === "repository" && path[at + 1] === "trunk";
-const noded = e => Array.isArray(e?.path) && e.path[1] === "nodes" && Number.isInteger(e.path[2]);
-const spared = e => noded(e) && trunkAt(e.path, 3);
-const gated = e => noded(e) && GATED.includes(e.path[3]) && !spared(e);
-const flawed = answer => Array.isArray(answer?.errors) && answer.errors.some(e => !gated(e) && !spared(e));
-const gateBroken = (answer, key) => new Set(Array.isArray(answer?.errors) ? answer.errors.filter(e => gated(e) && e.path[0] === key).map(e => e.path[2]) : []);
+const flawed = answer => Array.isArray(answer?.errors) && answer.errors.length > 0;
 const searched = found => Array.isArray(found?.nodes) && count(found.issueCount) !== null;
 const CURSOR = /^[A-Za-z0-9+/=_-]{1,200}$/;
-const pageOf = (found, me, broken = new Set()) => {
+const pageOf = found => {
   const end = found.pageInfo?.endCursor;
-  return { list: found.nodes.slice(0, CAP).map((node, i) => headed(node, me, broken.has(i))).filter(pr => pr?.url), total: found.issueCount, after: found.pageInfo?.hasNextPage === true && typeof end === "string" && CURSOR.test(end) ? end : null };
+  return { list: found.nodes.slice(0, CAP).map(headed).filter(pr => pr?.url), total: found.issueCount, after: found.pageInfo?.hasNextPage === true && typeof end === "string" && CURSOR.test(end) ? end : null };
 };
 
 export function readSearch(text) {
   const answer = JSON.parse(text), data = answer?.data, me = named(data?.viewer?.login);
   if (!me || flawed(answer) || !KINDS.every(kind => searched(data?.[kind]))) throw new TypeError("gh did not search pull requests");
-  const pages = Object.fromEntries(KINDS.map(kind => [kind, pageOf(data[kind], me, gateBroken(answer, kind))]));
+  const pages = Object.fromEntries(KINDS.map(kind => [kind, pageOf(data[kind])]));
   return {
     me, ...Object.fromEntries(KINDS.map(kind => [kind, pages[kind].list])),
     total: Object.fromEntries(KINDS.map(kind => [kind, pages[kind].total])),
@@ -258,10 +256,10 @@ export function readSearch(text) {
   };
 }
 
-export function readPage(text, me) {
+export function readPage(text) {
   const answer = JSON.parse(text), found = answer?.data?.page;
   if (flawed(answer) || !searched(found)) throw new TypeError("gh did not search pull requests");
-  return pageOf(found, me, gateBroken(answer, "page"));
+  return pageOf(found);
 }
 
 const strings = list => Array.isArray(list) && list.every(name => typeof name === "string") ? [...list] : null;
@@ -300,7 +298,7 @@ function cleanPull(pr) {
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees), ...(oidOf(pr.baseOid) && { baseOid: pr.baseOid }),
-    ...(Number.isFinite(pr.seen) && { seen: pr.seen }), ...(typeof pr.heldConflicts === "boolean" && { heldConflicts: pr.heldConflicts }),
+    ...(Number.isFinite(pr.seen) && { seen: pr.seen }), ...(typeof pr.heldConflicts === "boolean" && { heldConflicts: pr.heldConflicts }), ...(factsIn(pr.prior) && { prior: factsIn(pr.prior) }),
   };
 }
 
@@ -318,12 +316,22 @@ export function searchOf(saved, most = MOST) {
 
 export const moreOf = saved => Object.fromEntries(KINDS.filter(kind => saved && typeof saved === "object" && ["loading", "failed"].includes(saved[kind])).map(kind => [kind, saved[kind]]));
 
-export const batches = (first, all) => {
-  const seen = new Set(first.map(pr => pr.url)), rest = all.filter(pr => !seen.has(pr.url));
-  return [first, ...Array.from({ length: Math.ceil(rest.length / BATCH) }, (_, i) => rest.slice(i * BATCH, (i + 1) * BATCH))].filter(group => group.length);
+export const batches = all => Array.from({ length: Math.ceil(all.length / BATCH) }, (_, i) => all.slice(i * BATCH, (i + 1) * BATCH));
+
+const pooled = async (items, work) => {
+  const out = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await work(items[i]);
+    }
+  }));
+  return out;
 };
 
-export const askable = prs => [...new Map(prs.filter(pr => pr?.url && pr.id && (pr.fork || pr.base)).map(pr => [pr.url, pr])).values()];
+const newer = (a, b) => Number.isFinite(b.updated) && !(a.updated >= b.updated);
+export const askable = prs => [...prs.filter(pr => pr?.url && pr.id && (pr.fork || pr.base)).reduce((all, pr) => all.has(pr.url) && !newer(all.get(pr.url), pr) ? all : all.set(pr.url, pr), new Map()).values()];
 
 export const loginKey = name => named(name)?.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "") || null;
 
@@ -394,21 +402,23 @@ export const withIssue = (issue, linked) => issue && linked && linked.number ===
 export const addressedBy = (addressed, r) => ADDRESSABLE.includes(r.state) && r.team !== true && Array.isArray(addressed) && addressed.includes(loginKey(r.name));
 
 const REVIEW_FIELDS = ["author", "latestReviews", "latestOpinionatedReviews", "reviewRequests"];
-const factsOf = (node, broken) => {
+const requestedIn = (node, broken, me) => !Object.hasOwn(node, "timelineItems") ? {} : { requested: broken.has("timelineItems") || broken.has("reviewRequests") ? null : requestedOf(node, me) };
+const factsOf = (node, broken, me) => {
   const updated = at(node.updatedAt), oid = named(node.headRefOid), author = named(node.author?.login);
   if (broken.has("") || broken.has("updatedAt") || broken.has("headRefOid") || updated === null || !oid) return null;
-  const x = extrasOf(node), reviews = author && !REVIEW_FIELDS.some(f => broken.has(f)) && Object.hasOwn(node, "latestOpinionatedReviews");
+  const x = extrasOf(node), reviews = !REVIEW_FIELDS.some(f => broken.has(f)) && Object.hasOwn(node, "latestOpinionatedReviews"), whole = reviews && Boolean(author);
   return {
-    reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false, namedRequests: reviews ? namedIn(flat(node).reviewRequests) : false,
+    reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: whole ? x.whole.reviews : false, namedRequests: whole ? namedIn(flat(node).reviewRequests) : false,
     checks: broken.has("commits") ? null : checksOf(x.statusCheckRollup, x.whole.checks), ...failuresOf(broken.has("commits") ? null : x.statusCheckRollup, x.whole.checks), updated, oid,
     quorum: quorumOf(node, GATED.some(f => broken.has(f))), mustPass: mustPassOf(node, GATED.some(f => broken.has(f))), trunk: trunkOf(node),
     ...(!broken.has("baseRef") && oidOf(node.baseRef?.target?.oid) && { baseOid: node.baseRef.target.oid }),
+    ...(!broken.has("reviewDecision") && Object.hasOwn(node, "reviewDecision") && { decision: decisionOf(node.reviewDecision) }), ...requestedIn(node, broken, me),
   };
 };
 const brokenIn = (errors, key) => !Array.isArray(errors) ? new Set()
   : new Set(errors.flatMap(e => !Array.isArray(e?.path) || !e.path.length ? [""] : e.path[0] !== key ? [] : [e.path.length > 1 ? String(e.path[1]) : ""]));
 
-export function readDetails(text, asked) {
+export function readDetails(text, asked, me = null) {
   const answer = JSON.parse(text), data = answer?.data, errors = Array.isArray(answer?.errors) ? answer.errors.filter(e => !(Array.isArray(e?.path) && trunkAt(e.path, 1))) : answer?.errors;
   if (!data || typeof data !== "object") throw new TypeError("gh did not read pull request details");
   const read = list => Array.isArray(list?.nodes) && list.totalCount === list.nodes.length && list.nodes.every(t => typeof t?.isResolved === "boolean");
@@ -423,7 +433,7 @@ export function readDetails(text, asked) {
       addressed: !broken.has("starters") && read(starters) ? addressedOf(starters.nodes) : null,
       startedBy: !broken.has("starters") && read(starters) ? startedByOf(starters.nodes) : null,
       parent: broken.has("parent") ? null : parentOf(node.parent, pr),
-      facts: factsOf(node, broken),
+      facts: factsOf(node, broken, me),
       ...(linked && { linked }),
     }]];
   }));
@@ -444,7 +454,8 @@ const parentIn = p => p && typeof p === "object" && count(p.number) > 0 && named
 
 const reviewersIn = list => Array.isArray(list) && list.every(r => named(r?.name) && STATES.includes(r.state)) ? list.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })) : null;
 const factsIn = facts => facts && typeof facts === "object" && (facts.reviewers === null || reviewersIn(facts.reviewers)) && Number.isFinite(facts.updated) && named(facts.oid)
-  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, trunk: named(facts.trunk), updated: facts.updated, oid: facts.oid, ...(oidOf(facts.baseOid) && { baseOid: facts.baseOid }) } : null;
+  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, quorum: typeof facts.quorum === "boolean" ? facts.quorum : null, trunk: named(facts.trunk), updated: facts.updated, oid: facts.oid, ...(oidOf(facts.baseOid) && { baseOid: facts.baseOid }),
+    ...(Object.hasOwn(facts, "decision") && { decision: decisionOf(facts.decision) }), ...(Object.hasOwn(facts, "requested") && { requested: Number.isFinite(facts.requested) ? facts.requested : null }) } : null;
 
 const current = (pr, facts) => Boolean(facts) && facts.oid === pr.oid && Number.isFinite(pr.updated) && facts.updated >= pr.updated;
 export const HOLD = 120000;
@@ -460,6 +471,16 @@ export const withFacts = (pr, facts, held = false) => {
   const failures = !Array.isArray(facts.failedChecks) ? {} : { failedChecks: both("failedChecks"), testChecks: both("testChecks"), otherChecks: facts.otherChecks ?? null };
   return { ...pr, reviewers, quorum: quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests, ...(facts.baseOid && { baseOid: facts.baseOid }) };
 };
+
+export const withDetails = (pr, facts, now = Date.now()) => {
+  const known = facts ?? pr?.prior;
+  if (!pr || !known || !current(pr, known) && known.oid !== pr.oid && !holdsAt(pr, now)) return pr;
+  const { requested, ...shown } = current(pr, known) ? withFacts(pr, known) : withFacts({ ...pr, reviewers: known.reviewers ?? pr.reviewers }, known, true);
+  const when = Object.hasOwn(known, "requested") ? known.requested : requested;
+  return { ...shown, ...(Number.isFinite(when) && { requested: when }) };
+};
+
+const heavy = pr => (pr.reviewers.length > 0 || pr.checks !== null || typeof pr.quorum === "boolean") && factsIn(pr) || null;
 
 export const LAST = 200;
 const sameVersion = (a, b) => a.oid === b.oid && a.updated === b.updated && a.url === b.url;
@@ -521,18 +542,9 @@ export class Pulls {
   }
 }
 
-const gatedOnly = text => {
-  try {
-    const errors = JSON.parse(text)?.errors;
-    return Array.isArray(errors) && errors.length > 0 && errors.every(e => gated(e) || spared(e));
-  } catch {
-    return false;
-  }
-};
-
 const graphql = async args => {
   const r = await exec("gh", ["api", "graphql", ...args], { on: null, timeout: 20000 });
-  if (r.code !== 0 && !gatedOnly(r.stdout)) throw new Error("gh did not answer");
+  if (r.code !== 0) throw new Error("gh did not answer");
   return r.stdout;
 };
 
@@ -546,10 +558,10 @@ export class Search {
     this.after = Object.fromEntries(KINDS.map(kind => [kind, undefined]));
   }
 
-  async walk(kind, list, after, want, me) {
+  async walk(kind, list, after, want) {
     let total = list.length;
     for (let calls = Math.ceil(want / CAP) + 1; calls > 0; calls--) {
-      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, ...(after ? ["-f", `after=${after}`] : [])]), me);
+      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, ...(after ? ["-f", `after=${after}`] : [])]));
       list = merged(list, page.list);
       total = page.total;
       after = page.after;
@@ -561,7 +573,7 @@ export class Search {
   async more(kind, rivals = () => []) {
     let done = false;
     try {
-      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], this.carried(page.list, Date.now(), rivals()));
+      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`])), list = merged(this.found[kind], this.carried(page.list, Date.now(), rivals()));
       this.found = { ...this.found, [kind]: list, total: { ...this.found.total, [kind]: Math.max(page.total, list.length) }, done: { ...this.found.done, [kind]: page.after === null } };
       this.after[kind] = page.after;
       this.size[kind] = Math.max(this.size[kind], list.length);
@@ -586,7 +598,7 @@ export class Search {
     try {
       const { after, ...read } = readSearch(await graphql(["-f", `query=${QUERY}`]));
       for (const kind of KINDS) if (this.size[kind] > CAP && read[kind].length < this.size[kind] && after[kind] !== null) {
-        const walked = await this.walk(kind, read[kind], after[kind], this.size[kind], read.me);
+        const walked = await this.walk(kind, read[kind], after[kind], this.size[kind]);
         Object.assign(read, { [kind]: walked.list, total: { ...read.total, [kind]: walked.total }, done: { ...read.done, [kind]: walked.after === null } });
         after[kind] = walked.after;
       }
@@ -602,7 +614,16 @@ export class Search {
 
   carried(list, now, rivals) {
     const before = new Map(KINDS.flatMap(kind => Array.isArray(this.found?.[kind]) ? this.found[kind] : []).map(pr => [pr.url, pr]));
-    return list.map(pr => keptConflicts(pr, before.get(pr.url), now, rivals));
+    return list.map(pr => {
+      const was = before.get(pr.url), kept = keptConflicts(pr, was, now, rivals), prior = was && (was.prior ?? heavy(was));
+      return kept && { ...kept, seen: sameHead(kept, was) && Number.isFinite(was.seen) ? was.seen : now, ...(!Number.isFinite(kept.requested) && Number.isFinite(was?.requested) && { requested: was.requested }), ...(prior && { prior }) };
+    });
+  }
+
+  settle(details) {
+    const own = pr => pr.prior && Object.hasOwn(details, pr.url);
+    if (!KINDS.some(kind => this.found[kind].some(own))) return;
+    this.found = { ...this.found, ...Object.fromEntries(KINDS.map(kind => [kind, this.found[kind].map(pr => own(pr) ? (({ prior, ...rest }) => rest)(pr) : pr)])) };
   }
 
   shown() {
@@ -622,11 +643,6 @@ const refused = text => {
   }
 };
 
-const keptFor = (prior, pr, asking) => {
-  const facts = factsIn(prior?.facts);
-  return Boolean(facts) && current(pr, facts) && (!asking.has(pr.url) || current(asking.get(pr.url), facts));
-};
-
 export class Details extends Search {
   constructor(saved = null) {
     super();
@@ -636,38 +652,41 @@ export class Details extends Search {
     this.unscoped = null;
   }
 
-  due(now, local = []) {
-    const seen = local.filter(pr => pr?.url && pr.id && (pr.fork || pr.base) && named(pr.oid) && Number.isFinite(pr.updated)), fresh = seen.some(pr => !this.tried.has(versionOf(pr)) && !current(pr, detailOf(this.found, pr.url).facts));
+  due(now, all = []) {
+    const seen = all.filter(pr => pr?.url && pr.id && (pr.fork || pr.base) && named(pr.oid) && Number.isFinite(pr.updated)), fresh = seen.some(pr => !this.tried.has(versionOf(pr)) && !current(pr, detailOf(this.found, pr.url).facts));
     if (!(fresh || this.at === null || now - this.at >= this.wait) || !this.take()) return false;
     this.tried = new Set(seen.map(versionOf));
     this.asking = new Map([...seen].sort((a, b) => a.updated - b.updated).map(pr => [pr.url, { oid: pr.oid, updated: pr.updated }]));
     return true;
   }
 
-  async look(groups, seen = this.found, asking = this.asking) {
-    const found = {}, prior = seen && typeof seen === "object" ? seen : {};
-    let failed = false;
-    for (const asked of groups) {
+  async look(groups, seen = this.found, asking = this.asking, me = null, review = new Set()) {
+    const found = {}, answered = new Set(), prior = seen && typeof seen === "object" ? seen : {};
+    let failed = false, late = false;
+    const reads = await pooled(groups, async asked => {
       let read = {};
       try {
         const vars = asked.flatMap((pr, i) => ["-f", `i${i}=${pr.id}`, ...(pr.fork ? [] : ["-f", `b${i}=${pr.base}`])]);
-        const ask = projects => exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked, seen, projects)}`, ...vars], { on: null, timeout: 20000 });
+        const ask = projects => exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked, seen, projects, review)}`, ...vars], { on: null, timeout: 20000 });
         const projects = this.unscoped === null || Date.now() - this.unscoped >= SCOPE_WAIT;
         let r = await ask(projects);
         if (projects && refused(r.stdout)) {
           this.unscoped = Date.now();
           r = await ask(false);
         }
-        read = readDetails(r.stdout, asked);
+        read = readDetails(r.stdout, asked, me);
+        for (const pr of asked) answered.add(pr.url);
+        late ||= asked.some(pr => Object.hasOwn(read, pr.url) && starting(pr, detailOf(read, pr.url)) && !starting(pr, detailOf(seen, pr.url)));
       } catch {
         failed = true;
       }
-      for (const pr of asked) if (!Object.hasOwn(read, pr.url) && Object.hasOwn(prior, pr.url) && keptFor(prior[pr.url], pr, asking)) read[pr.url] = prior[pr.url];
-      Object.assign(found, read);
-    }
-    for (const [url, version] of asking) if (Object.hasOwn(found, url)) found[url] = { ...found[url], asked: version };
+      for (const pr of asked) if (!Object.hasOwn(read, pr.url) && Object.hasOwn(prior, pr.url)) read[pr.url] = prior[pr.url];
+      return read;
+    });
+    for (const read of reads) Object.assign(found, read);
+    for (const [url, version] of asking) if (answered.has(url) && Object.hasOwn(found, url)) found[url] = { ...found[url], asked: version };
     this.found = found;
-    this.wait = failed ? RETRY : EVERY;
+    this.wait = failed ? RETRY : late ? 0 : EVERY;
     this.at = Date.now();
     this.pending = false;
   }

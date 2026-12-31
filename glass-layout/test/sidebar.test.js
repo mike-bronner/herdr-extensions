@@ -72,7 +72,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, hangsOnBranch, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, HEADING, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip, prPill, pillWidth, issueWidth } = await import("../mods/glass-sidebar/look.js");
 const { BRANCHES, Branches, Checkouts, LINKS, READ, RETRY, WAIT, branchHere, localBranches, pullBranch, readBranches, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue, HOLD, holding } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withDetails, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue, HOLD, holding, AT_ONCE: DETAILS_AT_ONCE } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -217,11 +217,12 @@ beforeEach(() => {
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
         const factsOf = (id) => {
           const p = [...Object.values(prs).flat().map(asNode), ...found.mine, ...found.review].find((one) => one?.id === id);
-          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits, baseRef: p.baseRef, repository: p.repository, pushers: p.pushers };
+          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), ...(/\breviewDecision\b/.test(args[3]) && { reviewDecision: p.reviewDecision }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits, baseRef: p.baseRef, repository: p.repository, pushers: p.pushers };
         };
         const answered = (id, i) => {
           const { starters, ...rest } = threads[id] ?? {}, facts = factsOf(id);
-          return threads[id] || facts ? { ...facts, ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
+          const timeline = facts && part(i).includes("timelineItems(") && [...found.mine, ...found.review].find((one) => one?.id === id)?.timelineItems;
+          return threads[id] || facts ? { ...facts, ...(timeline && { timelineItems: timeline }), ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
         };
         return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, answered(id, i)])) }), stderr: "" };
       }
@@ -253,8 +254,10 @@ beforeEach(() => {
   };
 });
 
+const LIGHT = ["id", "number", "isDraft", "title", "url", "headRefName", "baseRefName", "isCrossRepository", "headRepository", "author", "reviewDecision", "updatedAt", "headRefOid", "additions", "deletions", "mergeable", "closingIssuesReferences", "assignees"];
+const lighten = (n) => n && typeof n === "object" ? Object.fromEntries(Object.entries(n).filter(([k]) => LIGHT.includes(k))) : n;
 const githubPage = (k, from) => {
-  const nodes = found[k].slice(from, from + CAP), count = found.total[k] ?? found[k].length;
+  const nodes = found[k].slice(from, from + CAP).map(lighten), count = found.total[k] ?? found[k].length;
   return { issueCount: count, pageInfo: { endCursor: nodes.length ? String(from + nodes.length) : null, hasNextPage: nodes.length > 0 && from + nodes.length < count }, nodes };
 };
 
@@ -1081,6 +1084,14 @@ const node = (number, extra = {}) => {
   return asNode({ ...rest, reviewRequests });
 };
 const review = (login, state) => ({ author: { login }, state });
+const viaPage = (n) => {
+  const pr = readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [lighten(n)], pageInfo: { hasNextPage: false } } } })).list[0];
+  return withDetails(pr, readDetails(JSON.stringify({ data: { p0: n } }), [pr], "mike")[pr.url]?.facts ?? null);
+};
+const viaSearch = (n) => {
+  const pr = readSearch(JSON.stringify({ data: { viewer: { login: "mike" }, mine: { issueCount: 1, nodes: [lighten(n)] }, review: { issueCount: 0, nodes: [] } } })).mine[0];
+  return withDetails(pr, readDetails(JSON.stringify({ data: { p0: n } }), [pr], "mike")[pr.url]?.facts ?? null);
+};
 const ruled = ({ classic = null, update = null, rules = [], total } = {}) => ({ branchProtectionRule: classic, refUpdateRule: update === null ? null : { requiredApprovingReviewCount: update }, rules: { totalCount: total ?? rules.length, nodes: rules } });
 const mustRule = (...names) => ({ type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: names.map((name) => ({ context: name })) } });
 const gate = ({ pushers = [], pushersTotal, trunk = {}, ...base } = {}) => ({ baseRef: ruled(base), repository: { defaultBranchRef: ruled(trunk) },
@@ -1194,7 +1205,7 @@ const run_ = (conclusion, status = "COMPLETED") => ({ __typename: "CheckRun", st
 const context = (state) => ({ __typename: "StatusContext", state });
 
 test("a pull request's checks pass only when every check and status passed, fail when any failed, run while any is unfinished, are none with a list read empty, and are unknown when no list was read", () => {
-  const checks = (statusCheckRollup) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { statusCheckRollup })] } })).mine[0].checks;
+  const checks = (statusCheckRollup) => viaSearch(mine(7, { statusCheckRollup })).checks;
   assert.equal(checks([run_("SUCCESS"), run_("SKIPPED"), run_("NEUTRAL"), context("SUCCESS")]), "passing");
   for (const failed of [run_("FAILURE"), run_("TIMED_OUT"), run_("CANCELLED"), run_("ACTION_REQUIRED"), run_("STARTUP_FAILURE"), context("FAILURE"), context("ERROR")]) {
     assert.equal(checks([run_("SUCCESS"), failed, run_(null, "IN_PROGRESS")]), "failing", JSON.stringify(failed));
@@ -3476,6 +3487,7 @@ test("a pull request with no pane is drawn as three rows like a local card: its 
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], statusCheckRollup: [run_("FAILURE")], mergeable: "CONFLICTING", headRefName: "fix/parser" })];
   const { view, tick } = await mount();
   await tick();
+  await tick();
   draw(view);
   const id = away(7);
   const rows = kids(faceOf(id)).flatMap(kids), [line, place, pull] = rows;
@@ -3517,6 +3529,7 @@ test("a pull request of Mike's on GitHub only shows its reviewers on its third r
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }] })];
   const { view, tick } = await mount();
   await tick();
+  await tick();
   draw(view);
   const id = away(7), [line, place, pull] = rowsOf(id);
   assert.ok(holds(pull, `${id}-face-0`) && holds(pull, `${id}-face-1`));
@@ -3533,6 +3546,7 @@ test("a pull request of Mike's on GitHub only shows its reviewers on its third r
 test("a pull request on GitHub only that asks for Mike's review shows each reviewer, Mike included, as a face with a status ring at the right end of its third row, ends its second row with its author's face with no ring and no review word, and its spoken label names the reason, the author and each reviewer once", async () => {
   found.review = [asked(9, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "mike" }, { __typename: "User", login: "dee" }] })];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   const id = away(9), [line, place, pull] = rowsOf(id);
@@ -4357,15 +4371,15 @@ test("the feed counts what GitHub holds beyond each search's listed pull request
 
 test("when GitHub holds more of Mike's pull requests or review requests than the feed lists, the feed says how many exist under the chip that shows them", async () => {
   globalThis.viewport = TALL;
-  found.mine = Array.from({ length: CAP }, (_, i) => mine(200 + i));
+  found.mine = Array.from({ length: CAP }, (_, i) => mine(1000 + i));
   found.review = [asked(31)];
-  found.total = { mine: 34 };
+  found.total = { mine: CAP + 14 };
   const { view, tick } = await mount();
   await tick();
   draw(view);
   const words = () => textsIn(globalThis.logs.get("feed-more-mine")).join(" ");
   assert.match(words(), new RegExp(`\\b${CAP}\\b`));
-  assert.match(words(), /\b34\b/);
+  assert.match(words(), new RegExp(`\\b${CAP + 14}\\b`));
   assert.equal(globalThis.labels.get("feed-more-mine"), words());
   assert.ok(!globalThis.ids.includes("feed-more-review"));
   click("filter-review");
@@ -4418,14 +4432,14 @@ const waiting = (...events) => ({ reviewRequests: [{ __typename: "User", login: 
 const reviewSearch = (review) => readSearch(JSON.stringify({ data: { viewer: { login: "Mike" }, mine: { issueCount: 0, nodes: [] }, review: { issueCount: review.length, nodes: review } } }));
 const waitedFor = (id, ago) => globalThis.labels.get(id).includes(`waiting ${ageWords(ago)}`);
 
-test("only the review search asks GitHub for the last 20 review-request and ready-for-review events, with each one's time, the user or team it asked, and nothing more", () => {
+test("only the details query asks GitHub for the last 20 review-request and ready-for-review events, only for a pull request from the review search, with each one's time, the user or team it asked, and nothing more", () => {
   const ask = /timelineItems\(last: 20, itemTypes: \[REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT\]\) \{ nodes \{ __typename \.\.\. on ReviewRequestedEvent \{ createdAt requestedReviewer \{ __typename \.\.\. on User \{ login \} \.\.\. on Team \{ name \} \} \} \.\.\. on ReadyForReviewEvent \{ createdAt \} \} \}/;
-  const [mine, review] = QUERY.split(" review: search(");
-  assert.match(review, ask);
+  for (const query of [QUERY, PAGES.mine, PAGES.review]) assert.doesNotMatch(query, /timelineItems/);
+  const prs = [{ id: "PR_7", url: urlOf(7), base: "main" }, { id: "PR_9", url: urlOf(9), base: "main" }];
+  const [mine, review] = detailsQuery(prs, {}, true, new Set([urlOf(9)])).split(" p1: node(");
   assert.doesNotMatch(mine, /timelineItems/);
-  assert.match(PAGES.review, ask);
-  assert.doesNotMatch(PAGES.mine, /timelineItems/);
-  assert.equal((QUERY.match(/timelineItems/g) ?? []).length, 1);
+  assert.match(review, ask);
+  assert.doesNotMatch(detailsQuery(prs), /timelineItems/);
 });
 
 test("a review request has waited since Mike's latest request, or since the pull request was marked ready when that came later, and since the latest request to a team he was asked through when he was not asked himself", () => {
@@ -4442,10 +4456,12 @@ test("a review request has waited since Mike's latest request, or since the pull
     ["no time GitHub can read", me, [{ ...requestEvent("mike", HOUR), createdAt: "soon" }], undefined],
     ["no events", me, [], undefined],
   ];
-  for (const [name, reviewRequests, events, want] of cases) assert.equal(reviewSearch([asked(9, { reviewRequests, ...timeline(...events) })]).review[0].requested, want, name);
-  assert.equal(reviewSearch([asked(9, { reviewRequests: me })]).review[0].requested, undefined);
-  assert.equal(readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [asked(9, waiting(requestEvent("mike", HOUR)))] } } }), "mike").list[0].requested, NOW - HOUR);
-  assert.equal(readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [asked(9, waiting(requestEvent("mike", HOUR)))] } } })).list[0].requested, undefined);
+  const requested = (n, me = "Mike", errors) => readDetails(JSON.stringify({ data: { p0: n }, errors }), [{ url: urlOf(9) }], me)[urlOf(9)].facts.requested;
+  for (const [name, reviewRequests, events, want] of cases) assert.equal(requested(asked(9, { reviewRequests, ...timeline(...events) })), want ?? null, name);
+  assert.equal(Object.hasOwn(readDetails(JSON.stringify({ data: { p0: asked(9, { reviewRequests: me }) } }), [{ url: urlOf(9) }], "mike")[urlOf(9)].facts, "requested"), false);
+  assert.equal(requested(asked(9, waiting(requestEvent("mike", HOUR))), null), null);
+  assert.equal(requested(asked(9, waiting(requestEvent("mike", HOUR))), "mike", [{ path: ["p0", "timelineItems"] }]), null);
+  assert.equal(reviewSearch([asked(9, waiting(requestEvent("mike", HOUR)))]).review[0].requested, undefined);
 });
 
 test("a saved review request keeps its waiting time across a restart, and a saved time that is not a number is dropped", () => {
@@ -4456,6 +4472,7 @@ test("a saved review request keeps its waiting time across a restart, and a save
 test("a review request on GitHub only shows how long it has waited for Mike at the right end of its first row, in a local card's time form, and in the hover overlay, and its spoken label says it asks for his review and how long it waited", async () => {
   found.review = [asked(9, waiting(requestEvent("mike", 3 * HOUR)))];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   const id = away(9), check = () => {
@@ -4477,6 +4494,7 @@ test("a review request on GitHub only shows how long it has waited for Mike at t
 test("Mike's own pull request on GitHub only shows no waiting time, even when GitHub names a request for him, and keeps its reviewers on its third row", async () => {
   found.mine = [mine(7, { reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "User", login: "mike" }], ...timeline(requestEvent("mike", 3 * HOUR)) })];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   const id = away(7), [line, , pull] = rowsOf(id);
@@ -4508,6 +4526,7 @@ test("a review request brought in by the load-more line shows how long it has wa
   assert.ok(!globalThis.ids.includes(away(300 + CAP)));
   loadMore(view, "review");
   await tick();
+  await tick();
   draw(view);
   const last = 300 + CAP + 4;
   assert.deepEqual(textsIn(rowsOf(away(last))[0]), [`Asked ${last}`, age((CAP + 5) * HOUR)]);
@@ -4523,9 +4542,9 @@ test("a spoken waiting time names its unit in words", () => {
   assert.equal(ageWords(72 * HOUR), "3 days");
 });
 
-test("the line under the cards is a button that loads the next 20 of that search, again until GitHub has listed them all, and then it goes away", async () => {
+test("the line under the cards is a button that loads the next 100 of that search, again until GitHub has listed them all, and then it goes away", async () => {
   globalThis.viewport = TALL;
-  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
+  found.mine = Array.from({ length: 2 * CAP + 25 }, (_, i) => mine(1000 + i));
   found.review = [asked(31)];
   const { view, tick } = await mount();
   await tick();
@@ -4533,8 +4552,7 @@ test("the line under the cards is a button that loads the next 20 of that search
   assert.equal(cardIds().length, CAP + 1);
   assert.ok(globalThis.logs.get("feed-more-mine").some(([k, v]) => k === "role" && v === "button"));
   const first = globalThis.labels.get("feed-more-mine");
-  assert.match(first, /\b20\b/);
-  assert.match(first, /\b45\b/);
+  assert.match(first, new RegExp(`\\b${CAP} of ${2 * CAP + 25}, load ${CAP} more\\b`));
   assert.ok(!globalThis.ids.includes("feed-more-review"));
   click("feed-more-mine");
   assert.deepEqual(store.get(MORE), { mine: "loading" });
@@ -4542,40 +4560,40 @@ test("the line under the cards is a button that loads the next 20 of that search
   assert.equal(pages.length, 1);
   const [kind, args, options] = pages[0];
   assert.equal(kind, "mine");
-  assert.deepEqual(args, ["api", "graphql", "-f", `query=${PAGES.mine}`, "-f", "after=20"]);
+  assert.deepEqual(args, ["api", "graphql", "-f", `query=${PAGES.mine}`, "-f", `after=${CAP}`]);
   assert.equal(options.on, null);
   assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
   assert.deepEqual(store.get(MORE), {});
   draw(view);
   assert.equal(cardIds().length, 2 * CAP + 1);
-  assert.ok(cardIds().includes(away(239)));
-  assert.match(globalThis.labels.get("feed-more-mine"), /\b40\b/);
+  assert.ok(cardIds().includes(away(1000 + 2 * CAP - 1)));
+  assert.match(globalThis.labels.get("feed-more-mine"), new RegExp(`\\b${2 * CAP} of ${2 * CAP + 25}, load 25 more\\b`));
   assert.notEqual(globalThis.labels.get("feed-more-mine"), first);
   loadMore(view);
   await tick();
-  assert.deepEqual(pages.map(([, a]) => a.at(-1)), ["after=20", "after=40"]);
+  assert.deepEqual(pages.map(([, a]) => a.at(-1)), [`after=${CAP}`, `after=${2 * CAP}`]);
   draw(view);
-  assert.equal(cardIds().length, 46);
+  assert.equal(cardIds().length, 2 * CAP + 26);
   assert.ok(!globalThis.ids.includes("feed-more-mine"));
   assert.equal(searches.length, 1);
 });
 
 test("Enter on the line loads more, a click in the hover overlay does too, and the open sidebar runs both loads", async () => {
   globalThis.viewport = TALL;
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
   const { view, focus, tick } = await mount();
   await tick();
   focus.focus();
   draw(view);
-  for (let i = 0; i < 40 && !globalThis.tracked.includes("feed-more-mine"); i++) press(view, "down");
+  for (let i = 0; i < 3 * CAP && !globalThis.tracked.includes("feed-more-mine"); i++) press(view, "down");
   assert.ok(globalThis.tracked.includes("feed-more-mine"));
   press(view, "enter");
   assert.deepEqual(store.get(MORE), { mine: "loading" });
   await tick();
   draw(view);
-  assert.equal(cardIds().length, 30);
+  assert.equal(cardIds().length, CAP + 10);
   assert.ok(!globalThis.ids.includes("feed-more-mine"));
-  found.mine = Array.from({ length: 50 }, (_, i) => mine(200 + i));
+  found.mine = Array.from({ length: 2 * CAP + 50 }, (_, i) => mine(1000 + i));
   Date.now = () => NOW + EVERY;
   await tick();
   shownLayout = tree(RAIL);
@@ -4588,13 +4606,13 @@ test("Enter on the line loads more, a click in the hover overlay does too, and t
   assert.equal(pages.length, loaded);
   await tick();
   assert.equal(pages.length, loaded + 1);
-  assert.equal(searchOf(store.get(SEARCH)).mine.length, 50);
+  assert.equal(searchOf(store.get(SEARCH)).mine.length, 2 * CAP + 50);
 });
 
 test("while a load runs the line says so, a second press or Enter starts no second load, and neither the regular search nor another load runs beside it", async () => {
   globalThis.viewport = TALL;
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
-  found.review = Array.from({ length: 30 }, (_, i) => asked(400 + i));
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
+  found.review = Array.from({ length: CAP + 10 }, (_, i) => asked(3000 + i));
   const { view, focus, tick } = await mount();
   await tick();
   const held = [];
@@ -4610,7 +4628,7 @@ test("while a load runs the line says so, a second press or Enter starts no seco
   assert.notEqual(globalThis.labels.get("feed-more-mine"), idle);
   assert.equal(textsIn(globalThis.logs.get("feed-more-mine")).join(" "), globalThis.labels.get("feed-more-mine"));
   click("feed-more-mine");
-  for (let i = 0; i < 80 && !globalThis.tracked.includes("feed-more-mine"); i++) press(view, "down");
+  for (let i = 0; i < 3 * CAP && !globalThis.tracked.includes("feed-more-mine"); i++) press(view, "down");
   press(view, "enter");
   click("feed-more-review");
   Date.now = () => NOW + 2 * EVERY;
@@ -4630,11 +4648,11 @@ test("while a load runs the line says so, a second press or Enter starts no seco
   assert.deepEqual(store.get(MORE), {});
   assert.equal(searches.length, 2);
   draw(view);
-  assert.equal(cardIds().length, 60);
+  assert.equal(cardIds().length, 2 * CAP + 20);
 });
 
 test("a load that fails keeps every card, starts no retry by itself, says it failed, and a press tries again", async () => {
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
   const { view, tick } = await mount();
   await tick();
   draw(view);
@@ -4659,34 +4677,34 @@ test("a load that fails keeps every card, starts no retry by itself, says it fai
   loadMore(view);
   await tick();
   draw(view);
-  assert.equal(cardIds().length, 30);
+  assert.equal(cardIds().length, CAP + 10);
   assert.deepEqual(store.get(MORE), {});
 });
 
 test("the regular search keeps the number Mike loaded with one more page call of one kind after the first, lists each pull request once when GitHub's pages overlap, and keeps the last good list when a page fails", async () => {
-  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
+  found.mine = Array.from({ length: 2 * CAP + 25 }, (_, i) => mine(1000 + i));
   found.review = [asked(31)];
   const { view, tick } = await mount();
   await tick();
   loadMore(view);
   await tick();
   assert.equal(pages.length, 1);
-  found.mine = [mine(199), ...found.mine];
+  found.mine = [mine(999), ...found.mine];
   Date.now = () => NOW + EVERY;
   await tick();
   assert.equal(searches.length, 2);
-  assert.deepEqual(pages.slice(1).map(([kind, a]) => [kind, a.at(-1)]), [["mine", "after=20"]]);
+  assert.deepEqual(pages.slice(1).map(([kind, a]) => [kind, a.at(-1)]), [["mine", `after=${CAP}`]]);
   draw(view);
   const ids = cardIds();
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(ids.length, 2 * CAP + 1);
-  assert.ok(ids.includes(away(199)));
+  assert.ok(ids.includes(away(999)));
   const overlap = globalThis.host.exec;
   globalThis.host.exec = async (command, args, options) => {
     const r = await overlap(command, args, options);
     if (args[3] !== `query=${PAGES.mine}`) return r;
     const data = JSON.parse(r.stdout);
-    data.data.page.nodes.splice(0, 2, mine(205), mine(206));
+    data.data.page.nodes.splice(0, 2, mine(1005), mine(1006));
     return { ...r, stdout: JSON.stringify(data) };
   };
   Date.now = () => NOW + 2 * EVERY;
@@ -4708,17 +4726,17 @@ test("the regular search keeps the number Mike loaded with one more page call of
   for (const [, a] of pages) assert.ok([PAGES.mine, PAGES.review].map((q) => `query=${q}`).includes(a[3]));
 });
 
-test("with no press the sidebar asks for no further page, and after a restart it starts with 20 of each search, its saved loads and load states dropped", async () => {
+test("with no press the sidebar asks for no further page, and after a restart it starts with 100 of each search, its saved loads and load states dropped", async () => {
   globalThis.viewport = TALL;
-  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
-  found.review = Array.from({ length: 45 }, (_, i) => asked(400 + i));
+  found.mine = Array.from({ length: 2 * CAP + 25 }, (_, i) => mine(1000 + i));
+  found.review = Array.from({ length: 2 * CAP + 25 }, (_, i) => asked(3000 + i));
   const first = await mount();
   await first.tick();
   Date.now = () => NOW + EVERY;
   await first.tick();
   assert.equal(pages.length, 0);
   assert.equal(searches.length, 2);
-  save(SEARCH, { me: "mike", mine: Array.from({ length: 40 }, (_, i) => saved(200 + i)), review: [saved(400)], total: { mine: 45, review: 45 }, done: { mine: false, review: false } });
+  save(SEARCH, { me: "mike", mine: Array.from({ length: 2 * CAP }, (_, i) => saved(1000 + i)), review: [saved(3000)], total: { mine: 2 * CAP + 25, review: 2 * CAP + 25 }, done: { mine: false, review: false } });
   store.set(MORE, { mine: "loading", review: "failed" });
   const { view, tick } = await mount();
   assert.deepEqual(store.get(MORE), {});
@@ -4729,7 +4747,7 @@ test("with no press the sidebar asks for no further page, and after a restart it
   draw(view);
   assert.equal(pages.length, 0);
   assert.equal(cardIds().length, 2 * CAP);
-  assert.match(globalThis.labels.get("feed-more-mine"), /\b20\b/);
+  assert.match(globalThis.labels.get("feed-more-mine"), new RegExp(`\\b${CAP} of ${2 * CAP + 25}\\b`));
 });
 
 test("a pull request a load brings in shows under its chip and project, in the rail, with its author's avatar, and takes the card of the checkout that has its branch", async () => {
@@ -4761,14 +4779,10 @@ test("a pull request a load brings in shows under its chip and project, in the r
   assert.ok(globalThis.ids.includes(`rail-pr-${JSON.stringify([urlOf(413)])}`));
 });
 
-test("the details read asks about at most as many pull requests in one call as two full searches, and still asks about every one", async () => {
-  found.mine = Array.from({ length: 50 }, (_, i) => mine(200 + i));
-  found.review = Array.from({ length: 50 }, (_, i) => asked(400 + i));
+test("the details read asks about at most 10 pull requests in one call, and still asks about every one, the loaded ones too", async () => {
+  found.mine = Array.from({ length: CAP + 15 }, (_, i) => mine(1000 + i));
+  found.review = Array.from({ length: CAP + 15 }, (_, i) => asked(3000 + i));
   const { view, tick } = await mount();
-  await tick();
-  loadMore(view, "mine");
-  await tick();
-  loadMore(view, "review");
   await tick();
   loadMore(view, "mine");
   await tick();
@@ -4778,18 +4792,19 @@ test("the details read asks about at most as many pull requests in one call as t
   Date.now = () => NOW + EVERY;
   await tick();
   await tick();
-  assert.ok(lookups.length >= 3);
   const ids = lookups.flatMap(([args]) => args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]));
+  assert.equal(BATCH, 10);
   for (const [args] of lookups) assert.ok(args.filter((a) => /^i\d+=/.test(a)).length <= BATCH);
-  assert.equal(BATCH, 2 * CAP);
+  assert.equal(lookups.length, Math.ceil((2 * CAP + 30) / BATCH));
+  assert.equal(ids.length, 2 * CAP + 30);
   assert.deepEqual(new Set(ids), new Set([...found.mine, ...found.review].map((pr) => pr.id)));
 });
 
-test("one press makes one page call and takes fewer than 20 new ones when a pull request that moved up repeats on the next page", async () => {
-  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
+test("one press makes one page call and takes fewer than 100 new ones when a pull request that moved up repeats on the next page", async () => {
+  found.mine = Array.from({ length: 2 * CAP + 25 }, (_, i) => mine(1000 + i));
   const { view, tick } = await mount();
   await tick();
-  found.mine = [mine(225), ...found.mine.filter((pr) => pr.number !== 225)];
+  found.mine = [mine(1000 + CAP + 5), ...found.mine.filter((pr) => pr.number !== 1000 + CAP + 5)];
   loadMore(view);
   await tick();
   await tick();
@@ -4803,8 +4818,8 @@ test("one press makes one page call and takes fewer than 20 new ones when a pull
 });
 
 test("a press before any search has answered waits for the search and then makes one page call", async () => {
-  save(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  save(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(1000 + i)), review: [], total: { mine: CAP + 10, review: 0 }, done: { mine: false, review: true } });
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
   const held = [];
   globalThis.host.exec = ((real) => async (command, args, options) => (args[3] === `query=${QUERY}` && !held.length
     ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
@@ -4821,16 +4836,16 @@ test("a press before any search has answered waits for the search and then makes
   await tick();
   await tick();
   assert.equal(pages.length, 1);
-  assert.deepEqual(pages[0][1].at(-1), "after=20");
+  assert.deepEqual(pages[0][1].at(-1), `after=${CAP}`);
   assert.deepEqual(store.get(MORE), {});
   draw(view);
-  assert.equal(cardIds().length, 30);
+  assert.equal(cardIds().length, CAP + 10);
 });
 
 test("a press that waits for a search fails when the search fails, another press waits again, and a later good search runs the load", async () => {
   globalThis.viewport = TALL;
-  save(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  save(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(1000 + i)), review: [], total: { mine: CAP + 10, review: 0 }, done: { mine: false, review: true } });
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
   const recover = failSearch(searchFailures[3][1]);
   const { view, tick } = await mount();
   draw(view);
@@ -4854,31 +4869,31 @@ test("a press that waits for a search fails when the search fails, another press
   assert.equal(pages.length, 1);
   assert.deepEqual(store.get(MORE), {});
   draw(view);
-  assert.equal(cardIds().length, 30);
+  assert.equal(cardIds().length, CAP + 10);
 });
 
 test("pressing until GitHub's next page is empty hides the line even while its count stays above what it lists", async () => {
-  found.mine = Array.from({ length: 25 }, (_, i) => mine(200 + i));
-  found.total = { mine: 30 };
+  found.mine = Array.from({ length: CAP + 5 }, (_, i) => mine(1000 + i));
+  found.total = { mine: CAP + 10 };
   const { view, tick } = await mount();
   await tick();
   loadMore(view);
   await tick();
   draw(view);
-  assert.equal(cardIds().length, 25);
+  assert.equal(cardIds().length, CAP + 5);
   assert.ok(globalThis.ids.includes("feed-more-mine"));
   loadMore(view);
   await tick();
   draw(view);
   assert.equal(pages.length, 2);
-  assert.equal(cardIds().length, 25);
+  assert.equal(cardIds().length, CAP + 5);
   assert.ok(!globalThis.ids.includes("feed-more-mine"));
 });
 
 test("a refresh that succeeds clears the failed state of both searches' lines", async () => {
   globalThis.viewport = TALL;
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
-  found.review = Array.from({ length: 30 }, (_, i) => asked(400 + i));
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
+  found.review = Array.from({ length: CAP + 10 }, (_, i) => asked(3000 + i));
   const { view, tick } = await mount();
   await tick();
   draw(view);
@@ -4899,51 +4914,57 @@ test("a refresh that succeeds clears the failed state of both searches' lines", 
 });
 
 test("a load makes the details read due at once, so the loaded pull requests are asked about without waiting for the clock", async () => {
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
   const { view, tick } = await mount();
   await tick();
   await tick();
-  assert.equal(lookups.length, 1);
+  assert.equal(lookups.length, CAP / BATCH);
   loadMore(view);
   await tick();
   await tick();
-  assert.equal(lookups.length, 3);
-  assert.equal(lookups[1][0].filter((a) => /^i\d+=/.test(a)).length, CAP);
-  assert.deepEqual(lookups[2][0].filter((a) => /^i\d+=/.test(a)), Array.from({ length: 10 }, (_, i) => `i${i}=PR_${220 + i}`));
+  const round = lookups.slice(CAP / BATCH);
+  assert.equal(round.length, CAP / BATCH + 1);
+  assert.deepEqual(round.at(-1)[0].filter((a) => /^i\d+=/.test(a)), Array.from({ length: 10 }, (_, i) => `i${i}=PR_${1000 + CAP + i}`));
 });
 
-test("with no press, two full searches and a local pull request are asked about in one details call, as before", async () => {
+test("with no press, two full searches and a local pull request are all asked about in one details round, in calls of at most 10, the local one first", async () => {
   prs.feature = [open(412)];
-  found.mine = Array.from({ length: CAP }, (_, i) => mine(200 + i));
-  found.review = Array.from({ length: CAP }, (_, i) => asked(400 + i));
+  found.mine = Array.from({ length: CAP }, (_, i) => mine(1000 + i));
+  found.review = Array.from({ length: CAP }, (_, i) => asked(3000 + i));
   const { tick } = await mount();
   await tick();
   await tick();
-  assert.equal(lookups.length, 1);
-  assert.equal(lookups[0][0].filter((a) => /^i\d+=/.test(a)).length, 2 * CAP + 1);
+  const ids = lookups.flatMap(([args]) => args.filter((a) => /^i\d+=/.test(a)).map((a) => a.split("=")[1]));
+  assert.equal(lookups.length, Math.ceil((2 * CAP + 1) / BATCH));
+  for (const [args] of lookups) assert.ok(args.filter((a) => /^i\d+=/.test(a)).length <= BATCH);
+  assert.equal(new Set(ids).size, 2 * CAP + 1);
+  assert.equal(lookups[0][0].find((a) => a.startsWith("i0=")), "i0=PR_412");
 });
 
-test("the details of every batch reach their cards, and a batch that fails keeps the saved marks of its unchanged cards and leaves the marks of the other", async () => {
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
-  threads.PR_205 = detail([false], 0);
-  threads.PR_225 = detail([false], 0);
+test("the details of every batch reach their cards, and in a round where one batch fails, its cards keep their saved marks while the other batch's new data shows", async () => {
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
+  threads.PR_1005 = detail([false], 0);
+  threads[`PR_${1000 + CAP + 5}`] = detail([false], 0);
   const { view, tick } = await mount();
   await tick();
   loadMore(view);
   await tick();
   await tick();
-  assert.ok(lookups.some(([args]) => args.includes("i0=PR_220")));
+  assert.ok(lookups.some(([args]) => args.includes(`i0=PR_${1000 + CAP}`)));
   draw(view);
   const [words] = counted("threads", 1);
-  for (const n of [205, 225]) assert.ok(globalThis.labels.get(away(n)).includes(words), String(n));
+  for (const n of [1005, 1000 + CAP + 5]) assert.ok(globalThis.labels.get(away(n)).includes(words), String(n));
   const real = globalThis.host.exec;
-  globalThis.host.exec = async (command, args, options) => (command === "gh" && args.includes("i0=PR_220") ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }) : real(command, args, options));
+  globalThis.host.exec = async (command, args, options) => (command === "gh" && args.includes(`i0=PR_${1000 + CAP}`) ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }) : real(command, args, options));
+  threads.PR_1005 = detail([false, false], 0);
+  threads[`PR_${1000 + CAP + 5}`] = detail([], 0);
   Date.now = () => NOW + EVERY;
   await tick();
   await tick();
   draw(view);
-  assert.ok(globalThis.labels.get(away(205)).includes(words));
-  assert.ok(globalThis.labels.get(away(225)).includes(words));
+  const [two] = counted("threads", 2);
+  assert.ok(globalThis.labels.get(away(1005)).includes(two), globalThis.labels.get(away(1005)));
+  assert.ok(globalThis.labels.get(away(1000 + CAP + 5)).includes(words));
 });
 
 test("a card whose agent needs Mike shows under every chip, whichever kind it is, a card holding both kinds shows under both chips, and the other kinds' cards do not", () => {
@@ -4980,6 +5001,7 @@ test("a card whose agent needs Mike shows under All, Mine and To review, in the 
 test("a reviewer on a pull request with no pane gets the avatar download a reviewer of a local pull request gets", async () => {
   found.review = [asked(31, { latestReviews: [review("ada", "APPROVED")] })];
   const { tick } = await mount();
+  await tick();
   await tick();
   await tick();
   assert.ok(fetched().includes("ada"));
@@ -5074,8 +5096,8 @@ test("once every branch read and the search have answered, one read-only GraphQL
   assert.equal(lookups.length, 1);
   const [args, options] = lookups[0];
   assert.deepEqual(args.slice(0, 3), ["api", "graphql", "-f"]);
-  const shape = [{ fork: false }, { fork: false }, { fork: true }, { fork: false }];
-  assert.equal(args[3], `query=${detailsQuery(shape)}`);
+  const shape = [{ fork: false }, { fork: false, url: urlOf(7) }, { fork: true }, { fork: false, url: urlOf(31) }];
+  assert.equal(args[3], `query=${detailsQuery(shape, {}, true, new Set([urlOf(7), urlOf(31)]))}`);
   assert.deepEqual(args.slice(4), ["-f", "i0=PR_412", "-f", "b0=main", "-f", "i1=PR_7", "-f", "b1=main", "-f", "i2=PR_8", "-f", "i3=PR_31", "-f", "b3=main"]);
   assert.doesNotMatch(detailsQuery(shape), /\b(mutation|subscription)\b/i);
   assert.match(detailsQuery(shape), /^query\(\$i0: ID!, \$b0: String!, \$i1: ID!, \$b1: String!, \$i2: ID!, \$i3: ID!, \$b3: String!\) \{ /);
@@ -5231,6 +5253,18 @@ test("a branch read with a newer update time than the saved details runs the det
   assert.equal(lookups.length, 2);
 });
 
+test("a pull request that the search lists too runs the early details query when the branch read sees a newer head than the search", async () => {
+  found.mine = [waitingPull()];
+  const { tick } = await settledApart();
+  prs.feature = [waitingPull({ headRefOid: "beef", updatedAt: touched() })];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  assert.equal(searches.length, 2);
+  assert.equal(lookups.length, 2);
+  assert.deepEqual(askedIds(lookups[1]), ["PR_412"]);
+});
+
 test("a branch read with a new head commit runs the details query early too", async () => {
   const { view, tick } = await settledApart();
   prs.feature = [waitingPull({ headRefOid: "beef" })];
@@ -5268,7 +5302,7 @@ for (const [why, wrap] of Object.entries(lagging)) {
     await tick();
     assert.equal(lookups.length, 2);
     draw(view);
-    assert.equal(sectionOf(CARD), "section-idle");
+    assert.equal(sectionOf(CARD), why === "a failed answer" ? "section-waiting" : "section-idle");
     globalThis.host.exec = real;
     Date.now = () => NOW + EVERY + wait;
     await tick();
@@ -5522,7 +5556,7 @@ for (const [why, answer] of [
   });
 }
 
-test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, when no earlier read found unresolved threads, and still counts 100 threads for every pull request", async () => {
+test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, as the branch read or an earlier details read names them, asks once more right after a details answer first names such a reviewer, when no earlier read found unresolved threads, and still counts 100 threads for every pull request", async () => {
   prs.feature = [open(412, FOUR)];
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "Team", name: "core", slug: "core" }] }), mine(8)];
   found.review = [asked(31, { latestReviews: [review("cy", "COMMENTED")] })];
@@ -5530,7 +5564,11 @@ test("the details query really sent asks for the first comment's author on at mo
   await tick();
   await tick();
   assert.equal(lookups.length, 1);
-  const [args] = lookups[0], query = args[3].slice("query=".length);
+  assert.ok(!lookups[0][0][3].split(/ (?=p\d+: node\()/).find((one) => one.includes("timelineItems(")).includes("starters"));
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 2);
+  const [args] = lookups[1], query = args[3].slice("query=".length);
   const ids = args.filter((a) => /^i\d+=/.test(a)).map((a) => a.split("="));
   const part = (id) => {
     const i = ids.find(([, value]) => value === id)[0].slice(1);
@@ -5544,6 +5582,8 @@ test("the details query really sent asks for the first comment's author on at mo
     assert.ok(!part(id).includes("comments(") && !part(id).includes("starters"), id);
   }
   assert.equal(query.split("comments(first: 1)").length - 1, 2);
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(lookups.length, 2);
 });
 
 test("the hover overlay keeps every ring and spoken label from details saved without the addressed list, and grays a ring from details saved with it", async () => {
@@ -5572,7 +5612,11 @@ test("on cards on GitHub only and on local cards alike, a bot or person matches 
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const before = { local: statusRings(CARD, 3), away: statusRings(away(7), 3) };
+  const local0 = statusRings(CARD, 3);
+  await tick();
+  draw(view);
+  const before = { local: local0, away: statusRings(away(7), 3) };
+  await tick();
   await tick();
   draw(view);
   const local = statusRings(CARD, 3), remote = statusRings(away(7), 3);
@@ -5591,9 +5635,13 @@ test("a card on GitHub only that asks for Mike's review grays the ring of a revi
   const { view, tick } = await mount();
   await tick();
   draw(view);
+  const local0 = statusRings(CARD, 4);
+  await tick();
+  draw(view);
   const before = statusRings(away(31), 4);
   assert.equal(new Set(before).size, 4);
-  assert.deepEqual(before, statusRings(CARD, 4));
+  assert.deepEqual(before, local0);
+  await tick();
   await tick();
   draw(view);
   const after = statusRings(away(31), 4), spoken = faceLabels(away(31), 4);
@@ -11190,7 +11238,7 @@ test("with every section folded and usage figures present, the rings' keyboard s
   store.set("glass-sidebar.folded", ["blocked", "done", "working", "idle", "waiting", "handoff", "away", "others"]);
   store.set("usage.rings", TWO_RINGS);
   const { view, focus } = await mount();
-  store.set(SEARCH, loaded(5));
+  save(SEARCH, loaded(5));
   globalThis.viewport = SCREEN;
   focus.focus();
   draw(view);
@@ -11961,7 +12009,6 @@ test("with Waiting on others folded, every agent stays in the published order, i
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p9", "a-p5", "a-p7"]);
 });
 
-const viaSearch = (n) => readSearch(answer({ mine: { issueCount: 1, nodes: [n] } })).mine[0];
 const viaDetails = (n) => readDetails(JSON.stringify({ data: { p0: n } }), [{ url: urlOf(7) }])[urlOf(7)].facts;
 const ROUTES = [["search", viaSearch], ["details", viaDetails]];
 const bothChecks = (rollup, want, why) => { for (const [route, read] of ROUTES) assert.equal(read(mine(7, { statusCheckRollup: rollup })).checks, want, `${route}: ${why}`); };
@@ -12004,8 +12051,12 @@ test("a list of checks read whole and empty is none in the search and the detail
   }
 });
 
-test("the search and the details read ask for the total count of every list whose completeness they judge, and the run's event, workflow, name and start", () => {
-  for (const query of [QUERY, detailsQuery([{ id: "PR_1", base: "main" }])]) {
+test("the search asks for no reviews, review requests, checks or merge rules, and the details read asks for the total count of every list whose completeness it judges, and the run's event, workflow, name and start", () => {
+  for (const query of [QUERY, PAGES.mine, PAGES.review]) {
+    assert.doesNotMatch(query, /\b(latestReviews|latestOpinionatedReviews|reviewRequests|commits|statusCheckRollup|contexts|baseRef|branchProtectionRule|refUpdateRule|rules|defaultBranchRef|pushers|timelineItems|reviewThreads)\b/);
+    assert.match(query, new RegExp(`first: ${CAP}\\b`));
+  }
+  for (const query of [detailsQuery([{ id: "PR_1", base: "main" }])]) {
     assert.match(query, /\bcontexts\(first: 100\) \{ totalCount nodes/);
     for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) assert.match(query, new RegExp(`\\b${field}\\(first: \\d+\\) \\{ totalCount nodes`), field);
     assert.match(query, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
@@ -12154,7 +12205,7 @@ test("a checked-out pull request whose checks GitHub reads as null with no error
   assert.equal(sectionOf(CARD), WAITING);
 });
 
-test("a pull request from the search keeps the checks and reviewers its own search read, also beside a details answer that says otherwise", async () => {
+test("a pull request from the search takes its checks and reviewers from the details answer, since the search reads neither", async () => {
   found.mine = [mine(9, { reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")], ...gate() })];
   edited.length = 0;
   globalThis.host.exec = editNode("PR_9", (answer, key) => {
@@ -12168,7 +12219,8 @@ test("a pull request from the search keeps the checks and reviewers its own sear
   assert.ok(edited.includes("PR_9"));
   const card = away(9), label = globalThis.labels.get(card);
   assert.ok(globalThis.ids.includes(`${card}-checks`), card);
-  assert.ok(label.includes(REASON.ready) && !label.includes(REASON.review) && !label.includes(REASON.changes), label);
+  assert.ok(label.includes(REASON.review) && !label.includes(REASON.ready), label);
+  assert.ok(label.includes("checks failing") && label.includes("bob, requested changes"), label);
 });
 
 test("an approved pull request with a failing check that gh pr list can see shows the failure and is in review, not ready to merge, before the details query is asked, and is not ready to merge after the details read failed or answered with the approval met, on another GitHub host, while the same pull request with that check passing is ready to merge", async () => {
@@ -12231,7 +12283,7 @@ const shaped22626 = (approvers = [RICK], extra = {}) => ({ reviewDecision: null,
   ...gate({ classic: CLASSIC(2), rules: RULES_22626, pushers: approvers.map(() => pusher("APPROVED")) }), ...extra });
 const GATE_ROUTES = [
   ["search", (extra) => viaSearch(mine(7, extra))],
-  ["further page", (extra) => readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [mine(7, extra)], pageInfo: { hasNextPage: false } } } }), "mike").list[0]],
+  ["further page", (extra) => viaPage(mine(7, extra))],
   ["details", (extra) => withFacts(readPull(JSON.stringify([open(7, { reviewDecision: extra.reviewDecision ?? "" })]), "feature"), viaDetails(mine(7, extra)))],
 ];
 const A = pusher("APPROVED");
@@ -12461,30 +12513,17 @@ test("Mike's checked-out pull request shaped like #22626 sits under Waiting on o
   assert.deepEqual([searches.length, lookups.length], [3, 3]);
 });
 
-test("an error on the base branch's requirement or on who can push leaves the approval unsettled and every other fact of the search, a further page and the details answer as read", () => {
+test("an error on the base branch's requirement or on who can push leaves the approval unsettled and every other fact of the details answer as read, and the search and a further page, which ask for neither, fail on any error", () => {
   const met = (n) => mine(n, { reviewDecision: null, latestOpinionatedReviews: [RICK], reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")], ...gate({ classic: CLASSIC(1), pushers: [A] }) });
   const facts = (pr) => [pr.reviewers, pr.checks, pr.wholeReviews, pr.namedRequests];
   for (const path of [["baseRef", "rules"], ["baseRef", "refUpdateRule"], ["baseRef"], ["repository", "defaultBranchRef", "rules"], ["repository"], ["pushers", "nodes", 0, "authorCanPushToRepository"]]) {
-    const good = answer({ mine: { issueCount: 2, nodes: [met(7), met(8)] } }), clean = readSearch(good);
-    const read = readSearch(JSON.stringify({ ...JSON.parse(good), errors: [{ message: "no", path: ["mine", "nodes", 0, ...path] }] }));
-    assert.deepEqual([clean.mine[0].quorum, clean.mine[0].review], [true, "approved"], path.join("."));
-    assert.deepEqual([read.mine[0].quorum, read.mine[0].review], [null, null], path.join("."));
-    assert.deepEqual(facts(read.mine[0]), facts(clean.mine[0]), path.join("."));
-    assert.deepEqual([read.mine[1].quorum, read.review.length], [true, 1], path.join("."));
-    const page = readPage(JSON.stringify({ data: { page: { issueCount: 2, nodes: [met(7), met(8)], pageInfo: { hasNextPage: false } } }, errors: [{ path: ["page", "nodes", 1, ...path] }] }), "mike");
-    assert.deepEqual(page.list.map((pr) => pr.quorum), [true, null], path.join("."));
     const asked = [{ url: urlOf(7) }, { url: urlOf(8) }], body = { data: { p0: { ...met(7), reviewThreads: thread(false) }, p1: met(8) } };
     const plain = readDetails(JSON.stringify(body), asked), broken = readDetails(JSON.stringify({ ...body, errors: [{ path: ["p0", ...path] }] }), asked);
     assert.deepEqual([plain[urlOf(7)].facts.quorum, broken[urlOf(7)].facts.quorum, broken[urlOf(8)].facts.quorum], [true, null, true], path.join("."));
     assert.deepEqual({ ...broken[urlOf(7)], facts: facts(broken[urlOf(7)].facts) }, { ...plain[urlOf(7)], facts: facts(plain[urlOf(7)].facts) }, path.join("."));
   }
-  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "nodes", 0, "latestOpinionatedReviews"] }] })));
-  const both = [{ path: ["mine", "nodes", 0, "baseRef"] }, { path: ["mine", "nodes", 0, "commits"] }];
-  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: both })));
-  assert.throws(() => readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [met(7)], pageInfo: { hasNextPage: false } } }, errors: [{ path: ["page", "nodes", 0, "pushers"] }, { path: ["page", "nodes", 0, "commits"] }] }), "mike"));
-  const across = readSearch(JSON.stringify({ ...JSON.parse(answer({ mine: { issueCount: 1, nodes: [met(7)] }, review: { issueCount: 1, nodes: [{ ...met(31), url: urlOf(31), author: { login: "sam" } }] } })), errors: [{ path: ["mine", "nodes", 0, "baseRef"] }] }));
-  assert.deepEqual([across.mine[0].quorum, across.review[0].quorum], [null, true]);
-  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "baseRef"] }] })));
+  for (const path of [["mine", "nodes", 0, "baseRef"], ["mine", "nodes", 0, "title"], ["mine", "baseRef"]]) assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path }] })), path.join("."));
+  assert.throws(() => readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [lighten(met(7))], pageInfo: { hasNextPage: false } } }, errors: [{ path: ["page", "nodes", 0, "pushers"] }] })));
 });
 
 test("for a pull request from the branch read, the details facts decide the approval requirement whatever a search read of the same pull request said", () => {
@@ -12505,71 +12544,44 @@ const ghRefuses = (errorsFor) => ((real) => async (command, args, options) => {
 })(globalThis.host.exec);
 const cardPr = (view, n) => view.data().data.feed.find((c) => c.pr.url === urlOf(n))?.pr;
 
-test("a search that gh exits 1 on, whose only errors touch the approval requirement or who can push, updates the lists with only that pull request's requirement unknown, and one with another error keeps the last good search, with one gh call each time", async () => {
+test("a search that gh exits 1 on with any error keeps the last good search, with one gh call each time", async () => {
   found.mine = [metNode(7)];
   found.review = [asked(31)];
   const { view, tick } = await mount();
   await tick();
-  draw(view);
-  assert.equal(cardPr(view, 7).quorum, true);
-  const plain = globalThis.host.exec;
-  globalThis.host.exec = ghRefuses((key) => [{ message: "no", path: [key, "nodes", 0, "baseRef", "rules"] }]);
-  found.mine = [metNode(7), metNode(8)];
-  Date.now = () => NOW + EVERY;
-  await tick();
-  draw(view);
-  assert.deepEqual([cardPr(view, 7).quorum, cardPr(view, 7).review, cardPr(view, 8).quorum, cardPr(view, 8).review], [null, null, true, "approved"]);
-  assert.ok(cardIds().includes(away(31)));
-  assert.equal(searches.length, 2);
-  for (const [why, errors] of [["another error", (key) => [{ path: [key, "nodes", 0, "commits"] }]], ["the gate and another error", (key) => [{ path: [key, "nodes", 0, "pushers"] }, { path: [key, "nodes", 1, "commits"] }]], ["an error with no path", () => [{ message: "boom" }]]]) {
+  for (const [why, errors] of [["an error on a field", (key) => [{ message: "no", path: [key, "nodes", 0, "title"] }]], ["an error with no path", () => [{ message: "boom" }]]]) {
     globalThis.host.exec = ghRefuses(errors);
-    found.mine = [metNode(7), metNode(8), metNode(9)];
+    found.mine = [metNode(7), metNode(8)];
     const at = Date.now() + EVERY;
     Date.now = () => at;
     const before = searches.length;
     await tick();
     draw(view);
-    assert.ok(!cardIds().includes(away(9)), why);
-    assert.ok(cardIds().includes(away(8)), why);
+    assert.ok(!cardIds().includes(away(8)), why);
+    assert.ok(cardIds().includes(away(7)) && cardIds().includes(away(31)), why);
     assert.equal(searches.length, before + 1, why);
-    globalThis.host.exec = plain;
   }
-  globalThis.host.exec = ((real) => async (command, args, options) => {
-    const r = await real(command, args, options);
-    return command === "gh" && args[3] === `query=${QUERY}` ? { code: 1, stdout: "not json", stderr: "" } : r;
-  })(plain);
-  Date.now = () => NOW + 9 * EVERY;
-  await tick();
-  draw(view);
-  assert.ok(!cardIds().includes(away(9)));
 });
 
-test("a further page that gh exits 1 on, whose only errors touch the approval requirement, loads with only that pull request's requirement unknown, and one with another error as well fails and keeps the loaded cards, with one gh call each time", async () => {
+test("a further page that gh exits 1 on with any error fails and keeps the loaded cards, with one gh call", async () => {
   globalThis.viewport = TALL;
-  found.mine = Array.from({ length: 45 }, (_, i) => metNode(200 + i));
+  found.mine = Array.from({ length: CAP + 10 }, (_, i) => metNode(1000 + i));
   found.review = [asked(31)];
   const { view, tick } = await mount();
   await tick();
   draw(view);
   assert.equal(cardIds().length, CAP + 1);
-  globalThis.host.exec = ghRefuses((key) => key === "page" && [{ message: "no", path: ["page", "nodes", 0, "baseRef"] }]);
+  globalThis.host.exec = ghRefuses((key) => key === "page" && [{ message: "no", path: ["page", "nodes", 0, "title"] }]);
   click("feed-more-mine");
   await tick();
   draw(view);
   assert.equal(pages.length, 1);
-  assert.equal(cardIds().length, 2 * CAP + 1);
-  assert.deepEqual([cardPr(view, 220).quorum, cardPr(view, 221).quorum], [null, true]);
-  globalThis.host.exec = ghRefuses((key) => key === "page" && [{ path: ["page", "nodes", 0, "baseRef"] }, { path: ["page", "nodes", 1, "commits"] }]);
-  loadMore(view);
-  await tick();
-  draw(view);
-  assert.equal(pages.length, 2);
-  assert.equal(cardIds().length, 2 * CAP + 1);
+  assert.equal(cardIds().length, CAP + 1);
   assert.deepEqual(store.get(MORE), { mine: "failed" });
 });
 
-test("the search, a further page and the details query ask for the base branch's approval and check requirements and who can push in the queries they already make", () => {
-  for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
+test("the details query asks for the base branch's approval and check requirements and who can push for every pull request", () => {
+  for (const query of [detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
     assert.match(query, /\bbaseRef \{ target \{ oid \} branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \}/);
     assert.match(query, /\brepository \{ defaultBranchRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount requiresStatusChecks requiredStatusCheckContexts requiresDeployments \} refUpdateRule \{ requiredApprovingReviewCount requiredStatusCheckContexts \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \.\.\. on RequiredStatusChecksParameters \{ requiredStatusChecks \{ context \} \} \.\.\. on WorkflowsParameters \{ workflows \{ path \} \} \} \} \} \} trunk: defaultBranchRef \{ name \} \}/);
     assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
@@ -12580,7 +12592,7 @@ test("the search, a further page and the details query ask for the base branch's
 
 const legacy = ({ quorum: _, ...rest }, extra = {}) => ({ ...rest, enough: true, ...extra });
 const TWO = [RICK, review("ada", "APPROVED")];
-const searched7 = (approvers) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, shaped22681(approvers))] } })).mine[0];
+const searched7 = (approvers) => viaSearch(mine(7, shaped22681(approvers)));
 const checkedOut = (approvers, n = 412) => readPull(JSON.stringify([open(n, shaped22681(approvers))]), "feature");
 const facts7 = (approvers) => viaDetails({ ...mine(7, shaped22681(approvers)), updatedAt: new Date(NOW).toISOString() });
 const shownAs = (pr) => waitingOn({ ...pr, checks: "passing", wholeReviews: true, threads: 0 });
@@ -12645,7 +12657,7 @@ test("old, partial or malformed saved approval facts load with the requirement u
   for (const container of [null, "x", [], { mine: "x" }, { mine: [null, "x", { enough: true }] }]) assert.deepEqual(searchOf(container).mine, [], JSON.stringify(container));
   const local = { ...readPull(JSON.stringify([open(7, { reviewDecision: "" })]), "feature"), updated: NOW };
   assert.equal(withFacts(local, detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts).review, null);
-  assert.equal(readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, shaped22626(TWO))] } })).mine[0].review, "approved");
+  assert.equal(viaSearch(mine(7, shaped22626(TWO))).review, "approved");
   assert.equal(withFacts(local, viaDetails({ ...mine(7, shaped22626(TWO)), updatedAt: new Date(NOW).toISOString() })).review, "approved");
 });
 
@@ -12699,7 +12711,9 @@ test("the details query asks for the author, and your own comment on your pull r
   const facts = viaDetails(mine(7, { latestReviews: [review("mike", "COMMENTED"), review("ada", "COMMENTED")], latestOpinionatedReviews: [review("mike", "APPROVED")], reviewRequests: [] }));
   assert.deepEqual(facts.reviewers, [{ name: "ada", state: "commented" }]);
   const unknown = viaDetails({ ...mine(7, { latestReviews: [review("mike", "COMMENTED")] }), author: null });
-  assert.deepEqual([unknown.reviewers, unknown.wholeReviews], [null, false]);
+  assert.deepEqual([unknown.reviewers, unknown.wholeReviews, unknown.namedRequests], [[{ name: "mike", state: "commented" }], false, false]);
+  const broken = readDetails(JSON.stringify({ data: { p0: mine(7, { latestReviews: [review("ada", "COMMENTED")] }) }, errors: [{ path: ["p0", "author"] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.deepEqual([broken.reviewers, broken.wholeReviews], [null, false]);
 });
 
 test("a reviewer known only from the details read gets their avatar downloaded too", async () => {
@@ -13033,8 +13047,8 @@ test("checks requirements that are unknown, errored or cut short keep a failing 
   }
   const errored = readDetails(JSON.stringify({ data: { p0: node }, errors: [{ path: ["p0", "baseRef", "rules"] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
   assert.deepEqual([errored.mustPass, shownChecks({ ...withFacts(branchOf(LIKE_22359), errored) })], [null, "failing"]);
-  const searched = readSearch(JSON.stringify({ data: { viewer: { login: "mike" }, mine: { issueCount: 1, nodes: [node] }, review: { issueCount: 0, nodes: [] } }, errors: [{ path: ["mine", "nodes", 0, "repository", "defaultBranchRef"] }] })).mine[0];
-  assert.deepEqual([searched.mustPass, shownChecks(searched)], [null, "failing"]);
+  const trunkless = readDetails(JSON.stringify({ data: { p0: node }, errors: [{ path: ["p0", "repository", "defaultBranchRef"] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.deepEqual([trunkless.mustPass, shownChecks(withFacts(branchOf(LIKE_22359), trunkless))], [null, "failing"]);
   const cut = viaSearch({ ...node, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 101, nodes: node.commits.nodes[0].commit.statusCheckRollup.contexts.nodes } } } }] } });
   assert.deepEqual([cut.mustPass, shownChecks(cut), mergeChecks(cut)], [[], "failing", "failing"], "checks cut short");
 });
@@ -13223,7 +13237,7 @@ const THREADS_SVG = "mods/glass-sidebar/message-square-warning-solid.svg";
 const markIn = (id, kind) => globalThis.ids.includes(`${id}-${kind}`) ? svgsIn(globalThis.logs.get(`${id}-${kind}`)) : null;
 const STACK_ROUTES = [
   ["search", (extra) => viaSearch(mine(7, extra))],
-  ["further page", (extra) => readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [mine(7, extra)], pageInfo: { hasNextPage: false } } } }), "mike").list[0]],
+  ["further page", (extra) => viaPage(mine(7, extra))],
   ["checked out", (extra) => withFacts(readPull(JSON.stringify([open(7, { baseRefName: extra.baseRefName })]), "feature"), viaDetails(mine(7, extra)))],
 ];
 const onTrunk = (base, trunk) => ({ baseRefName: base, repository: { ...gate().repository, ...(trunk !== undefined && { trunk }) } });
@@ -13243,15 +13257,15 @@ test("a pull request is stacked when its base is not its repository's default br
   assert.deepEqual([checkedOut.trunk, stackedPull(checkedOut)], [null, false]);
 });
 
-test("the search, a further page and the details query ask for the default branch's name inside the requests they already make", () => {
-  for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
-    assert.match(query, /\btrunk: defaultBranchRef \{ name \}/);
-    assert.doesNotMatch(query, /\b(mutation|subscription)\b/i);
-  }
+test("the details query asks for the default branch's name, and the search and a further page do not", () => {
+  const query = detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]);
+  assert.equal(query.match(/\btrunk: defaultBranchRef \{ name \}/g).length, 2);
+  assert.doesNotMatch(query, /\b(mutation|subscription)\b/i);
+  for (const search of [QUERY, PAGES.mine, PAGES.review]) assert.doesNotMatch(search, /defaultBranchRef/);
 });
 
 test("a saved pull request and saved details keep the default branch name, state saved before it was read draws no stacked mark, and a saved name of the wrong shape reads as unknown", () => {
-  const read = readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, onTrunk("feature/base", { name: "main" }))] } }));
+  const read = { mine: [viaSearch(mine(7, onTrunk("feature/base", { name: "main" })))] };
   assert.equal(searchOf(read).mine[0].trunk, "main");
   assert.ok(stackedPull(searchOf(read).mine[0]));
   const old = searchOf({ mine: [saved(7, { base: "feature/base" })] }).mine[0];
@@ -13268,36 +13282,15 @@ test("a saved pull request and saved details keep the default branch name, state
   assert.ok(!stackedPull(withFacts(local, detailOf({ [urlOf(7)]: { facts: before } }, urlOf(7)).facts)));
 });
 
-test("an error on the default branch's name leaves its pull request unstacked and every other fact, the approval requirement included, of the search, a further page and the details answer as read", () => {
+test("an error on the default branch's name leaves its pull request unstacked and every other fact, the approval requirement included, of the details answer as read", () => {
   const met = (n) => mine(n, { reviewDecision: null, latestOpinionatedReviews: [RICK], reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")], baseRefName: "feature/base", ...gate({ classic: CLASSIC(1), pushers: [A] }) });
   const named = (n) => { const one = met(n); return { ...one, repository: { ...one.repository, trunk: { name: "main" } } }; };
-  const facts = (pr) => [pr.reviewers, pr.checks, pr.wholeReviews, pr.namedRequests, pr.quorum, pr.review];
   for (const path of [["repository", "trunk", "name"], ["repository", "trunk"]]) {
-    const clean = readSearch(answer({ mine: { issueCount: 2, nodes: [named(7), named(8)] } }));
-    const read = readSearch(JSON.stringify({ ...JSON.parse(answer({ mine: { issueCount: 2, nodes: [met(7), named(8)] } })), errors: [{ message: "no", path: ["mine", "nodes", 0, ...path] }] }));
-    assert.deepEqual([clean.mine[0].quorum, clean.mine[0].review, stackedPull(clean.mine[0])], [true, "approved", true], path.join("."));
-    assert.deepEqual(facts(read.mine[0]), facts(clean.mine[0]), path.join("."));
-    assert.deepEqual([read.mine[0].trunk, stackedPull(read.mine[0]), read.mine[1].trunk], [null, false, "main"], path.join("."));
-    const page = readPage(JSON.stringify({ data: { page: { issueCount: 2, nodes: [named(7), met(8)], pageInfo: { hasNextPage: false } } }, errors: [{ path: ["page", "nodes", 1, ...path] }] }), "mike");
-    assert.deepEqual(page.list.map((pr) => [pr.quorum, pr.trunk]), [[true, "main"], [true, null]], path.join("."));
     const asked = [{ url: urlOf(7) }], plain = readDetails(JSON.stringify({ data: { p0: { ...named(7), reviewThreads: thread(false) } } }), asked);
     const broken = readDetails(JSON.stringify({ data: { p0: { ...met(7), reviewThreads: thread(false) } }, errors: [{ path: ["p0", ...path] }] }), asked);
-    assert.deepEqual([plain[urlOf(7)].facts.trunk, broken[urlOf(7)].facts.trunk], ["main", null], path.join("."));
+    assert.deepEqual([plain[urlOf(7)].facts.trunk, broken[urlOf(7)].facts.trunk, plain[urlOf(7)].facts.quorum, broken[urlOf(7)].facts.quorum], ["main", null, true, true], path.join("."));
     assert.deepEqual({ ...broken[urlOf(7)], facts: { ...broken[urlOf(7)].facts, trunk: "main" } }, plain[urlOf(7)], path.join("."));
   }
-  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "nodes", 0, "repository", "trunk"] }, { path: ["mine", "nodes", 0, "commits"] }] })));
-});
-
-test("a search that gh ends with an error only on a default branch's name still draws its pull requests", async () => {
-  found.mine = [mine(7)];
-  globalThis.host.exec = ((real) => async (command, args, options) => {
-    const r = await real(command, args, options);
-    return command === "gh" && args[3] === `query=${QUERY}` ? { ...r, code: 1, stdout: JSON.stringify({ ...JSON.parse(r.stdout), errors: [{ message: "no", path: ["mine", "nodes", 0, "repository", "trunk", "name"] }] }) } : r;
-  })(globalThis.host.exec);
-  const { view, tick } = await mount();
-  await tick();
-  draw(view);
-  assert.ok(cardIds().includes(away(7)));
 });
 
 test("a checked-out pull request card shows the stacked mark after the checks once the details read names a default branch other than its base, and its spoken label says it is stacked and on which branch", async () => {
@@ -13744,10 +13737,10 @@ test("only a pull request that GitHub says conflicts, with a full head and base 
 
 test("the search and the details query keep the base branch's current commit, not the one the pull request last recorded, a saved copy and a checked-out pull request keep it, and one that is not a full commit id is left out", () => {
   const tip = (oid) => ({ baseRef: { target: { oid } } });
-  const read = readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { baseRefOid: LOCAL_OID, ...tip(BASE_OID) })] } }));
+  const read = { mine: [viaSearch(mine(7, { baseRefOid: LOCAL_OID, ...tip(BASE_OID) }))] };
   assert.equal(read.mine[0].baseOid, BASE_OID);
   assert.equal(searchOf(read).mine[0].baseOid, BASE_OID);
-  for (const bad of ["c0ffee", "", null, 7, `--${"b".repeat(38)}`]) assert.ok(!Object.hasOwn(readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, tip(bad))] } })).mine[0], "baseOid"), String(bad));
+  for (const bad of ["c0ffee", "", null, 7, `--${"b".repeat(38)}`]) assert.ok(!Object.hasOwn(viaSearch(mine(7, tip(bad))), "baseOid"), String(bad));
   const pr = readPull(JSON.stringify([open(7, { baseRefOid: LOCAL_OID })]), "feature");
   assert.ok(!Object.hasOwn(pr, "baseOid"));
   assert.equal(pullOf({ [FEATURE_PR]: { ...pr, baseOid: BASE_OID } }, SHOP, "feature").baseOid, BASE_OID);
@@ -14507,31 +14500,30 @@ const refusing = (calls, refuse = { on: true }) => {
   };
 };
 
-test("with a login that lacks the project scope, the first details query is asked once more without the boards, the next group goes without them, every card in both groups keeps its threads, behind base and the issue's state, and the boards are not asked again for an hour", async () => {
+test("with a login that lacks the project scope, each details query that started with the boards is asked once more without them, a group that starts later goes without them, every card in every group keeps its threads, behind base and the issue's state, and the boards are not asked again for an hour", async () => {
   prs.feature = [open(412, { closingIssuesReferences: [issue(99)] })];
   threads.PR_412 = { ...detail([false, true], 3), linked: linkedNode() };
-  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
-  threads.PR_229 = { ...detail([false], 2), linked: linkedNode({}, 77) };
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(1000 + i));
+  threads.PR_1029 = { ...detail([false], 2), linked: linkedNode({}, 77) };
   const calls = [], refuse = { on: false };
   refusing(calls, refuse);
   const { view, tick } = await mount();
   await tick();
-  loadMore(view, "mine");
   await tick();
-  await tick();
-  assert.ok(store.get(DETAILS)?.[urlOf(229)], "the second group was asked before the refusal");
+  assert.ok(store.get(DETAILS)?.[urlOf(1029)], "the last group was asked before the refusal");
+  assert.deepEqual(calls, [true, true, true, true]);
   calls.length = 0;
   refuse.on = true;
   store.set(DETAILS, {});
   Date.now = () => NOW + EVERY;
   await tick();
   await tick();
-  assert.deepEqual(calls, [true, false, false]);
+  assert.deepEqual(calls, [true, true, true, false, false, false, false]);
   const saved = store.get(DETAILS);
   for (const url of [SHOP_412, ...found.mine.map((pr) => pr.url)]) assert.ok(saved[url]?.facts, url);
   const kept = (url) => { const { threads: open1, behind, linked } = saved[url]; return { open1, behind, linked }; };
   assert.deepEqual(kept(SHOP_412), { open1: 1, behind: 3, linked: { number: 99, url: ISSUE_99, state: "open", status: null } });
-  assert.deepEqual(kept(urlOf(229)), { open1: 1, behind: 2, linked: { number: 77, url: "https://github.com/acme/shop/issues/77", state: "open", status: null } });
+  assert.deepEqual(kept(urlOf(1029)), { open1: 1, behind: 2, linked: { number: 77, url: "https://github.com/acme/shop/issues/77", state: "open", status: null } });
   draw(view);
   assert.equal(globalThis.labels.get(`${CARD}-issue`), "Closes issue #99, open");
   for (const later of [2 * EVERY, 3 * EVERY, EVERY + SCOPE_WAIT - 1]) {
@@ -14539,11 +14531,11 @@ test("with a login that lacks the project scope, the first details query is aske
     await tick();
     await tick();
   }
-  assert.deepEqual(calls.slice(3), [false, false, false, false, false, false]);
+  assert.deepEqual(calls.slice(7), Array(12).fill(false));
   Date.now = () => NOW + 2 * EVERY + SCOPE_WAIT;
   await tick();
   await tick();
-  assert.deepEqual(calls.slice(9), [true, false, false]);
+  assert.deepEqual(calls.slice(19), [true, true, true, false, false, false, false]);
 });
 
 test("a card's issue badge names the status and its board in its tooltip and the status in its spoken label, falls back to the issue's state, and says neither while neither is known", async () => {
@@ -14808,7 +14800,7 @@ test("once the hold's time limit passes with no answer, the card follows today's
   assert.equal(shownChecks(cardPull(mounted.view)), "failing");
 });
 
-test("after a restart in the middle of a hold, the card stays held, a failed details query ends the hold at once, and a restart after the time limit shows today's rules", async () => {
+test("after a restart in the middle of a hold, the card stays held, a failed details query keeps the hold until its time limit, and a restart after the time limit shows today's rules", async () => {
   const extra = HELD_CHECKS["an optional failure"];
   const first = await heldApart(extra);
   await changedOnGitHub(first, waitingPull({ ...extra, updatedAt: touched() }));
@@ -14829,6 +14821,10 @@ test("after a restart in the middle of a hold, the card stays held, a failed det
   const asked = lookups.length;
   for (let i = 0; i < 3; i++) await failing.tick();
   assert.ok(lookups.length > asked);
+  draw(failing.view);
+  assert.equal(sectionOf(CARD), WAITING);
+  Date.now = () => NOW + EVERY + HOLD;
+  await failing.tick();
   draw(failing.view);
   assert.equal(sectionOf(CARD), "section-idle");
 });
@@ -14940,7 +14936,7 @@ test("a failed details query keeps the saved details of a card that did not chan
   assert.equal(globalThis.labels.get(CARD), mounted.label);
 });
 
-test("an answer that brings no node for a card that did not change keeps its saved details, and one for a card that changed drops them", async () => {
+test("an answer that brings no node keeps a card's saved details, changed or not, and a checked-out card that changed shows its branch read and not the saved facts", async () => {
   const mounted = await keptApart();
   const real = globalThis.host.exec;
   globalThis.host.exec = async (command, args, options) => (asksDetails(command, args) ? (lookups.push([args, options]), { code: 0, stdout: JSON.stringify({ data: { p0: null } }), stderr: "" }) : real(command, args, options));
@@ -14950,7 +14946,7 @@ test("an answer that brings no node for a card that did not change keeps its sav
   prs.feature = [waitingPull({ closingIssuesReferences: [issue(99)], updatedAt: touched() })];
   Date.now = () => NOW + LATER + 2 * EVERY;
   for (let i = 0; i < 3; i++) await mounted.tick();
-  assert.equal(store.get(DETAILS)?.[SHOP_412], undefined);
+  assert.deepEqual(store.get(DETAILS)[SHOP_412].facts, mounted.saved.facts);
   draw(mounted.view);
   assert.equal(sectionOf(CARD), "section-idle");
 });
@@ -15733,4 +15729,413 @@ test("a remote address or a branch's remote that holds a token never reaches the
   const text = JSON.stringify(branches.shown());
   assert.ok(!/SECRET|ghp_|access-token|sam:/.test(text), text);
   assert.deepEqual(branches.shown()["/h/web/.git"], { remotes: ["acme/web"], branches: [["fix/parser", "octo/web", "fix/parser"]] });
+});
+
+const readyNode = (n, extra = {}) => mine(n, { reviewDecision: "APPROVED", latestReviews: [review("ada", "APPROVED")], latestOpinionatedReviews: [review("ada", "APPROVED")], statusCheckRollup: [run_("SUCCESS")], ...gate({ pushers: [pusher("APPROVED")] }), ...extra });
+const parkDetails = () => {
+  const held = [], real = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => (asksDetails(command, args) ? new Promise((resolve) => held.push((answer) => resolve(answer ?? real(command, args, options)))) : real(command, args, options));
+  return held;
+};
+
+test("with 100 open pull requests of each kind, one search request lists every one with no press and no load-more line", async () => {
+  globalThis.viewport = TALL;
+  found.mine = Array.from({ length: CAP }, (_, i) => mine(1000 + i));
+  found.review = Array.from({ length: CAP }, (_, i) => asked(3000 + i));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(CAP, 100);
+  assert.equal(searches.length, 1);
+  assert.equal(pages.length, 0);
+  assert.equal(cardIds().length, 2 * CAP);
+  assert.ok(!globalThis.ids.includes("feed-more-mine") && !globalThis.ids.includes("feed-more-review"));
+});
+
+test("the details batches run at the same time, never more than three at once, and the search and the details read each pull request once per refresh", async () => {
+  found.mine = Array.from({ length: 5 * BATCH }, (_, i) => mine(1000 + i));
+  const { tick } = await mount();
+  await tick();
+  const held = parkDetails();
+  await tick();
+  assert.equal(DETAILS_AT_ONCE, 3);
+  assert.equal(held.length, DETAILS_AT_ONCE);
+  held.shift()();
+  await settle();
+  await settle();
+  assert.equal(held.length, DETAILS_AT_ONCE);
+  while (held.length) {
+    held.shift()();
+    await settle();
+    await settle();
+  }
+  const ids = lookups.flatMap(([args]) => args.filter((a) => /^i\d+=/.test(a)).map((a) => a.split("=")[1]));
+  assert.equal(lookups.length, 5);
+  assert.equal(ids.length, new Set(ids).size);
+  assert.equal(ids.length, 5 * BATCH);
+  assert.equal(searches.length, 1);
+});
+
+test("a pull request with no details yet shows with no checks mark, no faces and never as ready, failing or approved, and takes its section and marks once its details arrive", async () => {
+  found.mine = [readyNode(7)];
+  found.review = [asked(9, { latestReviews: [review("ada", "CHANGES_REQUESTED")], statusCheckRollup: [run_("FAILURE")] })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  for (const n of [7, 9]) {
+    const id = away(n), label = globalThis.labels.get(id);
+    assert.ok(cardIds().includes(id), id);
+    assert.ok(!globalThis.ids.includes(`${id}-checks`) && !globalThis.ids.some((one) => one?.startsWith(`${id}-face-`)), id);
+    assert.ok(!label.includes(REASON.ready) && !label.includes("checks failing") && !label.includes("approved"), label);
+  }
+  assert.ok(globalThis.labels.get(away(7)).startsWith(REASON.review));
+  await tick();
+  draw(view);
+  assert.ok(globalThis.labels.get(away(7)).startsWith(REASON.ready));
+  assert.ok(globalThis.ids.includes(`${away(7)}-checks`) && globalThis.ids.includes(`${away(7)}-face-0`));
+  assert.ok(globalThis.labels.get(away(9)).includes("checks failing") && globalThis.labels.get(away(9)).includes("ada, requested changes"));
+});
+
+test("a search answer that brings a newer head before the details keeps a known card's faces, marks and badges for 2 minutes at most, through unanswered rounds, and never reads it as ready on the earlier commit", async () => {
+  found.mine = [readyNode(7, { closingIssuesReferences: [issue(99)], assignees: [{ login: "mike" }] })];
+  threads.PR_7 = { ...detail([false], 0), linked: linkedNode() };
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  const id = away(7), shown = () => [globalThis.labels.get(id), marks(id), globalThis.labels.get(`${id}-issue`)];
+  const before = shown();
+  assert.ok(before[0].startsWith(REASON.ready), before[0]);
+  assert.ok(before[1].includes(`${id}-face-0`) && before[1].includes(`${id}-pr`));
+  found.mine = [readyNode(7, { closingIssuesReferences: [issue(99)], assignees: [{ login: "mike" }], reviewDecision: "APPROVED", headRefOid: "beef", updatedAt: new Date(NOW).toISOString(), latestReviews: [], latestOpinionatedReviews: [], statusCheckRollup: [run_("FAILURE")] })];
+  failDetails();
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  assert.equal(searches.length, 2);
+  const held = shown();
+  assert.ok(!held[0].startsWith(REASON.ready) && held[0].includes("checks passing") && held[0].includes("ada, approved"), held[0]);
+  assert.deepEqual(held.slice(1), before.slice(1));
+  const asked = lookups.length;
+  for (const later of [1000, SOON + 1000, 2 * SOON + 2000, HOLD - 1]) {
+    Date.now = () => NOW + EVERY + later;
+    await tick();
+    await tick();
+    draw(view);
+    assert.deepEqual(shown(), held);
+  }
+  assert.ok(lookups.length - asked >= 3);
+  Date.now = () => NOW + EVERY + HOLD;
+  await tick();
+  draw(view);
+  const after = globalThis.labels.get(id);
+  assert.ok(!after.startsWith(REASON.ready) && !after.includes("checks passing") && !after.includes("ada"), after);
+  assert.ok(!globalThis.ids.includes(`${id}-face-0`) && !globalThis.ids.includes(`${id}-checks`));
+});
+
+test("a search card keeps the time it first listed a head commit across later search answers for that head, and starts again for a new head", () => {
+  const search = new Search(null), pr = viaSearch(readyNode(7));
+  const first = search.carried([pr], NOW, []);
+  assert.equal(first[0].seen, NOW);
+  search.found = { ...search.found, mine: first };
+  assert.equal(search.carried([{ ...pr, updated: pr.updated + 1000 }], NOW + HOUR, [])[0].seen, NOW);
+  assert.equal(search.carried([{ ...pr, oid: "beef" }], NOW + HOUR, [])[0].seen, NOW + HOUR);
+});
+
+test("a pull request whose author GitHub returns as null shows its reviewers' faces once its details are in", async () => {
+  found.review = [asked(31, { author: null, latestReviews: [review("ada", "APPROVED")], latestOpinionatedReviews: [review("ada", "APPROVED")] })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(`${away(31)}-face-0`));
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${away(31)}-face-0`));
+  assert.ok(globalThis.labels.get(away(31)).includes("ada, approved"), globalThis.labels.get(away(31)));
+});
+
+test("after the details for the newer version arrive, the card shows that version's checks, reviewers and section", async () => {
+  found.mine = [readyNode(7)];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.labels.get(away(7)).startsWith(REASON.ready));
+  found.mine = [readyNode(7, { reviewDecision: "REVIEW_REQUIRED", headRefOid: "beef", updatedAt: new Date(NOW).toISOString(), latestReviews: [], latestOpinionatedReviews: [], statusCheckRollup: [run_("FAILURE")] })];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  draw(view);
+  const label = globalThis.labels.get(away(7));
+  assert.ok(label.startsWith(REASON.review) && label.includes("checks failing") && !label.includes("ada"), label);
+});
+
+test("withDetails applies current facts as they are, holds the facts of the same head with no time limit, holds an earlier head's facts for 2 minutes from the search's first listing and never as approved, and leaves a pull request with no facts as the search read it", () => {
+  const pr = { ...viaSearch(readyNode(7)), requested: NOW - HOUR }, light = readSearch(JSON.stringify({ data: { viewer: { login: "mike" }, mine: { issueCount: 1, nodes: [lighten(readyNode(7))] }, review: { issueCount: 0, nodes: [] } } })).mine[0];
+  const facts = { reviewers: [{ name: "ada", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: light.updated, oid: light.oid, decision: "APPROVED", requested: NOW - 2 * HOUR };
+  assert.equal(withDetails(light, null, NOW), light);
+  assert.deepEqual([light.checks, light.reviewers, light.review, light.quorum], [null, [], null, null]);
+  const fresh = withDetails(light, facts, NOW);
+  assert.deepEqual([fresh.checks, fresh.review, fresh.quorum, fresh.reviewers, fresh.requested], ["passing", "approved", true, facts.reviewers, NOW - 2 * HOUR]);
+  const touched = withDetails({ ...light, updated: light.updated + 1000, decision: "APPROVED" }, facts, NOW + 10 * HOUR);
+  assert.deepEqual([touched.checks, touched.review, touched.quorum, touched.reviewers], ["passing", "approved", true, facts.reviewers]);
+  const newer = { ...light, oid: "beef", updated: light.updated + 1000, decision: "APPROVED", seen: NOW };
+  const held = withDetails(newer, facts, NOW + HOLD - 1);
+  assert.deepEqual([held.checks, held.review, held.quorum, held.decision, held.reviewers, held.oid, held.updated], ["passing", null, null, "APPROVED", facts.reviewers, "beef", newer.updated]);
+  assert.equal(withDetails(newer, facts, NOW + HOLD), newer);
+  const unseen = { ...newer, seen: undefined };
+  assert.equal(withDetails(unseen, facts, NOW), unseen);
+  assert.deepEqual(withDetails({ ...newer, prior: facts }, null, NOW + 1000).reviewers, facts.reviewers);
+  const { decision: _, requested: __, ...older } = facts;
+  const plain = withDetails({ ...newer, decision: "REVIEW_REQUIRED", requested: NOW - HOUR }, older, NOW + 1000);
+  assert.deepEqual([plain.decision, plain.review, plain.requested], ["REVIEW_REQUIRED", null, NOW - HOUR]);
+  assert.equal(Object.hasOwn(withDetails({ ...light, requested: NOW - HOUR }, { ...facts, requested: null }, NOW), "requested"), false);
+  assert.equal(pr.requested, NOW - HOUR);
+});
+
+test("details facts keep the review decision and the waiting time across a restart, and saved facts from the current version, with neither, still load", () => {
+  const facts = { reviewers: [], checks: "none", wholeReviews: true, namedRequests: true, quorum: true, updated: NOW, oid: "c0ffee" };
+  const kept = detailOf({ [urlOf(7)]: { facts: { ...facts, decision: "APPROVED", requested: NOW - HOUR } } }, urlOf(7)).facts;
+  assert.deepEqual([kept.decision, kept.requested], ["APPROVED", NOW - HOUR]);
+  const old = detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts;
+  assert.ok(old && !Object.hasOwn(old, "decision") && !Object.hasOwn(old, "requested"));
+  const odd = detailOf({ [urlOf(7)]: { facts: { ...facts, decision: "MAYBE", requested: "soon" } } }, urlOf(7)).facts;
+  assert.deepEqual([odd.decision, odd.requested], [null, null]);
+  const read = readDetails(JSON.stringify({ data: { p0: readyNode(7) } }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.equal(read.decision, "APPROVED");
+  const broken = readDetails(JSON.stringify({ data: { p0: readyNode(7) }, errors: [{ path: ["p0", "reviewDecision"] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.ok(!Object.hasOwn(broken, "decision"));
+});
+
+test("a first start of this version reads the search and details the earlier version saved, keeps each card's section, faces, checks mark and waiting time once the light search answers, with or without a details entry, and holds a card whose head changed for 2 minutes at most and never as ready", async () => {
+  const heavy = { reviewers: [{ name: "ada", state: "approved" }], review: "approved", decision: "APPROVED", quorum: true, checks: "passing", otherChecks: "passing", failedChecks: [], testChecks: [], mustPass: [], wholeReviews: true, namedRequests: true, conflicts: false, updated: NOW - HOUR, oid: "c0ffee", base: "main", branch: "feature", trunk: "main" };
+  const full = { me: "mike", mine: [saved(7, { ...heavy, id: "PR_7" }), saved(8, { ...heavy, id: "PR_8" }), saved(10, { ...heavy, id: "PR_10", oid: "dead" })],
+    review: [saved(9, { author: "sam", reviewers: [{ name: "mike", state: "waiting" }], requested: NOW - 3 * HOUR, updated: NOW - HOUR, oid: "c0ffee", id: "PR_9", base: "main", branch: "feature", url: urlOf(9) })], total: { mine: 3, review: 1 }, done: { mine: true, review: true } };
+  save(SEARCH, full);
+  save(DETAILS, { [urlOf(7)]: { threads: 0, behind: 0, facts: { reviewers: [{ name: "ada", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW - HOUR, oid: "c0ffee" } } });
+  found.mine = [7, 8, 10].map((n) => readyNode(n, { updatedAt: new Date(NOW - HOUR).toISOString() }));
+  found.review = [asked(9, waiting(requestEvent("mike", 3 * HOUR)))];
+  const { view, tick } = await mount();
+  draw(view);
+  for (const n of [7, 8, 10]) assert.ok(globalThis.labels.get(away(n)).startsWith(REASON.ready), globalThis.labels.get(away(n)));
+  assert.ok(waitedFor(away(9), 3 * HOUR));
+  parkDetails();
+  await tick();
+  draw(view);
+  assert.equal(searches.length, 1);
+  const kept = (n) => globalThis.ids.includes(`${away(n)}-face-0`) && globalThis.ids.includes(`${away(n)}-checks`) && globalThis.labels.get(away(n)).includes("checks passing");
+  for (const n of [7, 8]) {
+    assert.ok(globalThis.labels.get(away(n)).startsWith(REASON.ready), globalThis.labels.get(away(n)));
+    assert.ok(kept(n), String(n));
+  }
+  assert.ok(!globalThis.labels.get(away(10)).startsWith(REASON.ready), globalThis.labels.get(away(10)));
+  assert.ok(kept(10));
+  assert.ok(waitedFor(away(9), 3 * HOUR));
+  Date.now = () => NOW + HOLD;
+  await tick();
+  draw(view);
+  assert.ok(kept(8));
+  assert.ok(!globalThis.ids.includes(`${away(10)}-face-0`) && !globalThis.ids.includes(`${away(10)}-checks`));
+});
+
+test("a search card saved by the earlier version drops its prior facts in memory and in the saved search once its own details arrive, through later searches, while a card with no details yet keeps them", async () => {
+  const heavy = { reviewers: [{ name: "ada", state: "approved" }], review: "approved", decision: "APPROVED", quorum: true, checks: "passing", otherChecks: "passing", failedChecks: [], testChecks: [], mustPass: [], wholeReviews: true, namedRequests: true, conflicts: false, updated: NOW - HOUR, oid: "c0ffee", base: "main", branch: "feature", trunk: "main" };
+  save(SEARCH, { me: "mike", mine: [saved(7, { ...heavy, id: "PR_7" }), saved(8, { ...heavy, id: "PR_8" })], review: [], total: { mine: 2, review: 0 }, done: { mine: true, review: true } });
+  found.mine = [7, 8].map((n) => readyNode(n, { updatedAt: new Date(NOW - HOUR).toISOString() }));
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_8", (answer, key) => ({ code: 0, stdout: JSON.stringify({ ...answer, data: { ...answer.data, [key]: null } }), stderr: "" }));
+  const { view, tick } = await mount();
+  const priors = () => Object.fromEntries(store.get(SEARCH).mine.map((pr) => [pr.number, Object.hasOwn(pr, "prior")]));
+  await tick();
+  assert.deepEqual(priors(), { 7: true, 8: true });
+  await tick();
+  assert.ok(edited.includes("PR_8"));
+  assert.ok(Object.hasOwn(store.get(DETAILS), urlOf(7)) && !Object.hasOwn(store.get(DETAILS), urlOf(8)));
+  assert.deepEqual(priors(), { 7: false, 8: true });
+  Date.now = () => NOW + EVERY;
+  await tick();
+  assert.equal(searches.length, 2);
+  assert.deepEqual(priors(), { 7: false, 8: true });
+  const withPrior = new Set(view.search.shown().mine.filter((pr) => Object.hasOwn(pr, "prior")).map((pr) => pr.number));
+  assert.deepEqual([...withPrior], [8]);
+});
+
+const { Same } = await import("../mods/glass-sidebar/model.js");
+
+test("Same hands back the value it kept for a key while the new value reads the same as text, the new value once it differs, and forgets a key that two rounds in a row did not hand it", () => {
+  const same = new Same(), a = { n: 1, list: ["x"] };
+  assert.equal(same.of("a", a), a);
+  same.turn();
+  assert.equal(same.of("a", { n: 1, list: ["x"] }), a);
+  const b = { n: 2, list: ["x"] };
+  assert.equal(same.of("a", b), b);
+  assert.equal(same.of("a", { n: 2, list: ["x"] }), b);
+  same.turn();
+  same.turn();
+  const c = { n: 2, list: ["x"] };
+  assert.equal(same.of("a", c), c);
+  assert.equal(same.of("other", { n: 2, list: ["x"] }) === c, false);
+});
+
+const drawingOf = (ids) => {
+  const flat = (v) => (typeof v === "function" ? (v.__log ? flat(v.__log) : null) : Array.isArray(v) ? v.map(flat) : v);
+  return JSON.stringify(ids.map((id) => flat(globalThis.logs.get(id) ?? null)));
+};
+const drawsAsFresh = async (view, ids) => {
+  draw(view);
+  const was = drawingOf(ids);
+  draw((await mount()).view);
+  assert.equal(drawingOf(ids), was);
+};
+const RAILED = tree(RAIL);
+const reviewed = (i) => ({ reviewers: [{ name: `r${i}`, state: "approved" }], branch: `b${i}` });
+
+test("a details save dresses again only the pull requests whose own details changed, even when Herdr hands over fresh copies, and each card draws exactly as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed;
+  save(DETAILS, { [urlOf(1001)]: { threads: 2, behind: 1, addressed: null }, [urlOf(1002)]: { threads: 5, behind: 0, addressed: null } });
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.equal(view.data().data.feed.find((card) => card.url === urlOf(1002)).pr.threads, 5);
+  save(DETAILS, structuredClone(store.get(DETAILS)));
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  await drawsAsFresh(view, [away(1001), away(1002), away(1003), CARD]);
+});
+
+test("a search save dresses again only the pull requests the search lists differently, and each card draws exactly as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed;
+  save(SEARCH, loaded(30, (i) => ({ ...reviewed(i), ...(i === 3 && { title: "Renamed 3" }) })));
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(textsIn(globalThis.logs.get(away(1003))).includes("Renamed 3"));
+  assert.ok(textsIn(globalThis.logs.get(away(1004))).includes("Saved 1004"));
+  await drawsAsFresh(view, [away(1002), away(1003), away(1004)]);
+});
+
+test("an avatar save dresses again only the pull requests that show that person, and their faces draw exactly as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed, avatar = () => view.data().data.feed.find((card) => card.url === urlOf(1002)).pr.reviewers[0].avatar;
+  assert.equal(avatar(), null);
+  save(AVATARS, { r1: { next: NOW + 1, kind: "png" }, r2: { next: NOW + 1, kind: "png" } });
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(avatar().endsWith("/r2.png"), avatar());
+  await drawsAsFresh(view, [away(1001), away(1002), away(1003)]);
+});
+
+test("a pull request held on its earlier head's details is dressed again when its 2 minutes end, with no other pull request dressed again, and draws as a sidebar that starts then", async () => {
+  const facts = { reviewers: [{ name: "ada", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW - HOUR, oid: "old" };
+  freshHost();
+  const { view } = await mount();
+  save(SEARCH, loaded(5, (i) => (i === 0 ? { oid: "new", updated: NOW - 1000, seen: NOW - 1000 } : {})));
+  save(DETAILS, { [urlOf(1000)]: { threads: 0, behind: 0, facts } });
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${away(1000)}-face-0`));
+  const before = view.dressed;
+  Date.now = () => NOW - 1000 + HOLD;
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(!globalThis.ids.includes(`${away(1000)}-face-0`));
+  await drawsAsFresh(view, [away(1000), away(1001)]);
+});
+
+test("a save of the pull request on a checked-out branch dresses it again only when its content changed, and its card draws as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed;
+  save(PULLS, structuredClone(store.get(PULLS)));
+  draw(view);
+  assert.equal(view.dressed, before);
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: true, title: "Port the parser again", reviewers: [] } });
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(textsIn(globalThis.logs.get(CARD)).includes("Port the parser again"));
+  await drawsAsFresh(view, [CARD]);
+});
+
+test("a search answer that arrives in the background is gathered, dressed and arranged before the next draw, so that draw repeats none of it and shows the answer, in the list and in the rail", async () => {
+  for (const layout of [tree(), RAILED]) {
+    freshHost();
+    shownLayout = layout;
+    parkDetails();
+    found.mine = [mine(7), mine(8)];
+    const { view, tick } = await mount();
+    draw(view);
+    await tick();
+    const ready = stepsOf(view);
+    assert.ok(ready.dressed >= 2, JSON.stringify(ready));
+    draw(view);
+    assert.deepEqual(stepsOf(view), ready);
+    assert.ok(globalThis.ids.includes(layout === RAILED ? `rail-pr-${JSON.stringify([urlOf(7)])}` : away(7)));
+  }
+});
+
+test("background work prepares no cards while the window is hidden, nor for the control row or the hover overlay, and the next draw shows the saved data", async () => {
+  freshHost();
+  const { view } = await mount();
+  shownWindow = { ...shownWindow, visible: false };
+  save(SEARCH, loaded(3));
+  const hidden = stepsOf(view);
+  view.ready();
+  assert.deepEqual(stepsOf(view), hidden);
+  shownWindow = { ...shownWindow, visible: true };
+  for (const part of ["top", "peek"]) {
+    const other = (await mount(part)).view, was = stepsOf(other);
+    other.ready();
+    assert.deepEqual(stepsOf(other), was, part);
+  }
+  draw(view);
+  assert.ok(globalThis.ids.includes(away(1001)));
+});
+
+test("a late avatar of a reviewer whom only the details name shows on a search card and on a checked-out card, in the same view, as a sidebar that starts with that avatar draws them", async () => {
+  const { view } = await loadedSidebar();
+  const facts = { reviewers: [{ name: "zed", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW - HOUR, oid: "c0ffee" };
+  const own = { ...store.get(PULLS)[FEATURE_PR], reviewers: [], oid: "c0ffee", updated: NOW - HOUR };
+  save(SEARCH, loaded(30, (i) => (i === 2 ? { ...reviewed(i), reviewers: [], oid: "c0ffee", updated: NOW - HOUR } : reviewed(i))));
+  save(PULLS, { [FEATURE_PR]: own });
+  save(DETAILS, { [urlOf(1002)]: { threads: 0, behind: 0, facts }, [own.url]: { threads: 0, behind: 0, facts } });
+  draw(view);
+  const faces = () => view.data().data.feed.filter((card) => card.pr.url === urlOf(1002) || card.pr.url === own.url).map((card) => card.pr.reviewers.map((r) => [r.name, r.avatar]));
+  assert.deepEqual(faces(), [[["zed", null]], [["zed", null]]]);
+  save(AVATARS, { r1: { next: NOW + 1, kind: "png" }, zed: { next: NOW + 1, kind: "png" } });
+  draw(view);
+  for (const [[name, avatar]] of faces()) assert.ok(name === "zed" && avatar?.endsWith("/zed.png"), String(avatar));
+  await drawsAsFresh(view, [away(1002), CARD]);
+});
+
+test("each store that keeps unchanged pull requests forgets one after two saves that no longer hold it", async () => {
+  const { view } = await loadedSidebar();
+  const url = urlOf(1029), held = () => [view.same.search, view.same.details, view.same.own].map((s) => [s.now, s.was].some((m) => m.has(s === view.same.own ? FEATURE_PR : url)));
+  save(DETAILS, { [url]: { threads: 1, behind: 0, addressed: null } });
+  draw(view);
+  assert.deepEqual(held(), [true, true, true]);
+  livePanes = livePanes.filter((p) => !p.cwd.includes("/shop"));
+  for (let i = 0; i < 2; i++) {
+    save(SEARCH, loaded(29, reviewed));
+    save(DETAILS, {});
+    save(PULLS, {});
+    draw(view);
+  }
+  assert.deepEqual(held(), [false, false, false]);
+});
+
+test("a pane that turns to needs you on a tick with no task due is gathered and arranged on that tick, so the next draw repeats none of it and shows it", async () => {
+  freshHost();
+  parkDetails();
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "blocked" } : p));
+  const before = view.gathered, real = globalThis.host.exec, calls = [];
+  globalThis.host.exec = (...args) => (calls.push(args), real(...args));
+  await tick();
+  globalThis.host.exec = real;
+  assert.deepEqual(calls, []);
+  assert.equal(view.gathered, before + 1);
+  const ready = stepsOf(view);
+  draw(view);
+  assert.deepEqual(stepsOf(view), ready);
+  assert.ok(globalThis.labels.get(CARD).startsWith(REASON.needs), globalThis.labels.get(CARD));
 });
