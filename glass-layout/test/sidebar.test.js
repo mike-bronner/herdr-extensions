@@ -9068,7 +9068,7 @@ test("the project picker shows a clone's name and folder, and git's reason, with
   assert.ok(globalThis.texts.every(([, text]) => !hidden.test(text)));
 });
 
-const { Kept, save: saveShared, spans, stampOf } = await import("../mods/glass-sidebar/model.js");
+const { Kept, REMEMBERED, markInk, remembered, save: saveShared, spans, stampOf } = await import("../mods/glass-sidebar/model.js");
 const SCREEN = 600;
 const ROWS = "glass-sidebar-rows";
 const loaded = (n, extra = () => ({})) => ({ me: "mike", mine: Array.from({ length: n }, (_, i) => saved(1000 + i, extra(i))), review: [], total: { mine: n, review: 0 }, done: { mine: true, review: true } });
@@ -9118,6 +9118,96 @@ test("Kept reads and makes its value only on its first use and when the stamp mo
   assert.equal(kept.of(2, read(null)).calls, 3);
   assert.equal(kept.made, 3);
   assert.equal(reads, 4);
+});
+
+test("remembered makes a value once for each set of arguments, makes it anew for new arguments, starts over once it holds its most, and a make that throws keeps nothing", () => {
+  let made = 0, stop = false;
+  const pair = remembered((a, b) => { if (stop) throw new Error("stopped"); made++; return { a, b }; }, 3);
+  const first = pair("x", 1);
+  assert.equal(pair("x", 1), first);
+  assert.equal(made, 1);
+  assert.deepEqual(pair("x", 2), { a: "x", b: 2 });
+  assert.deepEqual(pair("y", 1), { a: "y", b: 1 });
+  assert.equal(pair("x", 1), first);
+  assert.equal(made, 3);
+  pair("z", 0);
+  assert.equal(made, 4);
+  const again = pair("x", 1);
+  assert.notEqual(again, first);
+  assert.deepEqual(again, first);
+  assert.equal(made, 5);
+  stop = true;
+  assert.throws(() => pair("w", 9), /stopped/);
+  stop = false;
+  assert.deepEqual(pair("w", 9), { a: "w", b: 9 });
+  assert.equal(made, 6);
+  let count = 0;
+  const one = remembered((n) => ++count);
+  for (let i = 0; i < REMEMBERED; i++) one(i);
+  assert.equal(one(0), 1);
+  one(REMEMBERED);
+  assert.equal(one(0), REMEMBERED + 2);
+});
+
+test("a mark's ink and a face's initials follow the colour and the name they are asked for, whatever was asked before", () => {
+  assert.equal(markInk("#ffffff"), "#000000");
+  assert.equal(markInk("#000000"), "#ffffff");
+  assert.equal(markInk("#ffffff"), "#000000");
+  for (const missing of [undefined, null, "", "white"]) assert.equal(markInk(missing), "#ffffff", String(missing));
+  assert.equal(initials("ada-lovelace"), "AL");
+  assert.equal(initials("bob"), "B");
+  assert.equal(initials("ada-lovelace"), "AL");
+});
+
+test("plain gives the same text whether or not the text needs any cleaning or cutting", () => {
+  for (const [text, max, want] of [
+    ["fix the login bug", 80, "fix the login bug"], ["abc", 3, "abc"], ["abcd", 3, "ab\u2026"], ["ab", 1, "\u2026"], ["a  b", 80, "a b"], [" a", 80, "a"], ["a ", 80, "a"],
+    ["a\tb", 80, "a b"], ["a\u00a0b", 80, "a b"], ["a\u200db", 80, "ab"], ["a\u0007b", 80, "a b"], ["\u2728 x", 3, "\u2728 x"], ["\u{1F600}\u{1F600}", 2, "\u{1F600}\u{1F600}"],
+    ["\u{1F600}\u{1F600}\u{1F600}", 2, "\u{1F600}\u2026"], ["ab cd", 4, "ab\u2026"], [42, 10, "42"], [null, 10, ""], [undefined, 10, ""], ["abc", undefined, "abc"], ["abc", Infinity, "abc"],
+  ]) assert.equal(plain(text, max), want, JSON.stringify([text, max]));
+});
+
+test("a mounted view draws a renamed reviewer's new initials in the next draw", async () => {
+  prs.feature = [open(412, { latestReviews: [review("ada-lovelace", "APPROVED")] })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.match(JSON.stringify(globalThis.logs.get(`${CARD}-face-0`)), /"child","AL"\]/);
+  prs.feature = [open(412, { latestReviews: [review("bob-ross", "APPROVED")] })];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  const face = JSON.stringify(globalThis.logs.get(`${CARD}-face-0`));
+  assert.match(face, /"child","BR"\]/);
+  assert.doesNotMatch(face, /"AL"/);
+});
+
+test("a mounted view draws its reviewer rings in the new theme's tones in the next draw after the theme changes, and back again", async () => {
+  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  const { view, tick } = await mount();
+  await tick();
+  for (const name of ["light", "dark", "light"]) {
+    const colors = glass(name);
+    globalThis.host.theme = () => colors;
+    draw(view);
+    assert.equal(globalThis.logs.get(`${CARD}-face-0-ring`).find(([k]) => k === "border_color")[1], ringTone(colors, { name: "ada", state: "approved" }), name);
+  }
+  assert.notEqual(ringTone(glass("light"), { state: "approved" }), ringTone(glass("dark"), { state: "approved" }));
+});
+
+test("a mounted view draws a usage ring to its new percent in the next draw after the percent changes, and back again", async () => {
+  paintStub();
+  try {
+    const { view } = await mount();
+    for (const percent of [86, 30, 86]) {
+      store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent, color: WEEK.color, reset: WEEK.reset, week: { ...WEEK, percent } }] });
+      draw(view);
+      const parts = ringParts("usage-0"), { points } = traced(call(parts.arcs[0], "path"), parts.size);
+      assert.ok(Math.abs(degrees(points.at(-1), parts.size) - percent * 3.6) < 1e-2, String(percent));
+    }
+  } finally {
+    delete globalThis.window;
+  }
 });
 
 test("save writes a saved value and moves only that key's stamp, and a missing or broken stamp reads as 0", () => {

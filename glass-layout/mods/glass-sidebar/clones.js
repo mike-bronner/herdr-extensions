@@ -123,8 +123,12 @@ export function worktreePath(root, name, branch) {
   return `${root}/${name}/${leaf}`;
 }
 
+const UNPLAIN = /[\p{Cf}\p{Cc}]|[^\S ]|  |^ | $/u;
+
 export function plain(text, max) {
-  const chars = [...String(text ?? "").replace(/\p{Cf}+/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim()];
+  const raw = String(text ?? "");
+  if (raw.length <= max && !UNPLAIN.test(raw)) return raw;
+  const chars = [...raw.replace(/\p{Cf}+/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim()];
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : chars.join("");
 }
 

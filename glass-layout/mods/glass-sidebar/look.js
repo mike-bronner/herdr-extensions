@@ -1,6 +1,6 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, HoverCard, h_flex, v_flex } from "gpui-base";
-import { HALO, PALETTE, markFill, markInk } from "./model.js";
+import { HALO, PALETTE, markFill, markInk, remembered } from "./model.js";
 import { checkGroups } from "./pulls.js";
 import { plain, tail } from "./clones.js";
 
@@ -27,10 +27,10 @@ const BRAND = new Map(Object.entries({
   kimi: BLACK, kiro: ["#9046ff", "#9d5cff"], openai: BLACK, opencode: BLACK,
 }).map(([name, colors]) => [`mods/usage/${name}.svg`, colors]));
 
-const dark = color => {
+const dark = remembered(color => {
   const [r, g, b] = (/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(color ?? "") ?? []).slice(1).map(c => parseInt(c, 16));
   return r !== undefined && 0.299 * r + 0.587 * g + 0.114 * b < 128;
-};
+});
 export const brandColor = (t, logo) => BRAND.get(logo)?.[dark(grounded(t).background) ? 1 : 0] ?? t.foreground;
 
 export const glyph = (name, size) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
@@ -67,14 +67,14 @@ const at = (size, radius, degrees) => {
   return [size / 2 + radius * Math.sin(turn), size / 2 - radius * Math.cos(turn)].map(v => `${+(v / size * 100).toFixed(4)}%`);
 };
 
-export function arc(percent, size, radius) {
+export const arc = remembered((percent, size, radius) => {
   if (percent === null || percent <= 0) return null;
   const degrees = Math.min(percent, 100) * 3.6, whole = degrees >= 360;
   const steps = Math.ceil(degrees / ARC_STEP) - (whole ? 1 : 0);
   const line = Array.from({ length: steps }, (_, k) => Math.min((k + 1) * ARC_STEP, degrees))
     .reduce((path, d) => path.line_to(...at(size, radius, d)), PathBuilder.stroke(RING).move_to(...at(size, radius, 0)));
   return (whole ? line.close() : line).build();
-}
+});
 
 const WINDOWS = { session: "5-hour session", week: "week", credits: "credits" };
 const resets = reset => reset && (/^(reset|not started)$/.test(reset) ? reset : `resets ${reset}`);
@@ -121,10 +121,10 @@ export const ringTone = (t, r) => tones(t)[r.addressed ? "addressed" : r.state];
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
 export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}${r.addressed ? ", comments addressed" : ""}`;
 
-export function initials(name) {
+export const initials = remembered(name => {
   const words = name.split(/[\s._-]+|(?<=\p{Ll})(?=\p{Lu})/u).filter(Boolean);
   return words.slice(0, 2).map(w => [...w][0].toUpperCase()).join("") || "?";
-}
+});
 
 const faceFill = (t, name) => markFill(t, PALETTE[[...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % PALETTE.length]);
 

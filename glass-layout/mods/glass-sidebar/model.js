@@ -256,6 +256,20 @@ export function spaceColors(spaces) {
   return { colors, changed };
 }
 
+export const REMEMBERED = 2000;
+
+export function remembered(make, most = REMEMBERED) {
+  const seen = new Map();
+  return (...args) => {
+    const key = args.join("\0");
+    if (!seen.has(key)) {
+      if (seen.size >= most) seen.clear();
+      seen.set(key, make(...args));
+    }
+    return seen.get(key);
+  };
+}
+
 export const markFill = (t, color) => STRONG[color] ?? (/^#[0-9a-f]{6}$/i.test(color ?? "") ? color : t.dim);
 
 const luminance = hex => {
@@ -263,7 +277,7 @@ const luminance = hex => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 
-export const markInk = fill => /^#[0-9a-f]{6}/i.test(fill ?? "") && 1.05 / (luminance(fill) + 0.05) < 4.5 ? "#000000" : "#ffffff";
+export const markInk = remembered(fill => /^#[0-9a-f]{6}/i.test(fill ?? "") && 1.05 / (luminance(fill) + 0.05) < 4.5 ? "#000000" : "#ffffff");
 
 function span(ms) {
   const minutes = Math.floor(ms / 60000), hours = Math.floor(minutes / 60);
