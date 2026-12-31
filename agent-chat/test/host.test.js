@@ -4291,6 +4291,47 @@ test("the status title and message keep a text within Herdr's byte limits as it 
   for (const empty of ["", "  \n ", undefined, null, 7]) assert.equal(statusField("title", empty, max), "");
 });
 
+test("the status title and message take out terminal color codes and every C0, DEL and C1 control character, still turn white space controls into one space, and keep a text without control characters as it is", async () => {
+  const { statusField } = await import(join(SOURCE, "host.mjs"));
+  const controls = /[\u0000-\u001f\u007f-\u009f]/;
+  const every = Array.from({ length: 0xa0 }, (_, code) => String.fromCharCode(code)).filter((char) => controls.test(char)).join("x");
+  for (const [name, max] of [["title", LIMITS.statusTitle], ["msg", LIMITS.statusMessage]]) {
+    const cut = (text) => {
+      const field = statusField(name, text, max);
+      assert.ok(field.startsWith(`:${name}=`), JSON.stringify(text));
+      return fieldText(field);
+    };
+    assert.equal(cut("\u001b[31mFAILED\u001b[0m build \u001b[1;32m✓\u001b[0m"), "FAILED build ✓");
+    assert.equal(cut("\u009b1;33mwarn\u009b0m done"), "warn done");
+    assert.equal(cut("a\u0000b\u0007c\u007fd\u0085e\u001bf\u001fg"), "abcdefg");
+    assert.equal(cut("line one\r\n\tline two\u000b\u000c end"), "line one line two end");
+    assert.equal(cut("a\u200bb\u202ec\ufffd d"), "a\u200bb\u202ec\ufffd d");
+    assert.ok(!controls.test(cut(every)));
+    assert.equal(cut(`\u001b[1m${"é".repeat(max)}\u001b[0m`), "é".repeat(max / 2));
+  }
+});
+
+test("a host in a folder whose name is longer than the title limit reports an idle title cut to whole characters, with its control characters taken out", async (t) => {
+  const ctx = setup(t);
+  ctx.project = join(ctx.base, `\u001b[1m${"🚀".repeat(50)}`);
+  mkdirSync(ctx.project);
+  const result = await host(ctx, ["run", "--id", ID]);
+  const title = "🚀".repeat(LIMITS.statusTitle / 4);
+  assert.equal(reports(result.stdout)[0], report("idle", { title }));
+  assert.equal(fieldBytes(reportField(reports(result.stdout)[0], "title")).length, LIMITS.statusTitle);
+});
+
+test("a long question with multi-byte characters and color codes gives a blocked message cut to Herdr's byte limit on a whole character", async (t) => {
+  const ctx = setup(t);
+  const asked = QUESTION.request.input.questions[0];
+  const question = { ...out(requestOf(QUESTION, { input: { ...QUESTION.request.input, questions: [{ ...asked, question: `\u001b[33mPick\u001b[0m ${"ä".repeat(1023)}👍🏽 now` }] } })), withdraw: true };
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turnState("running"), turn(), turnState("requires_action"), { dir: "pause", ms: 100 }, question, turnState("running"), ended(), turnState("idle")]) });
+  const msg = `Pick ${"ä".repeat(1021)}`;
+  const blocked = reports(result.stdout).filter((line) => line.includes(":kind="));
+  assert.deepEqual(blocked, [report("blocked", { kind: "question", msg })]);
+  assert.ok(fieldBytes(reportField(blocked[0], "msg")).length <= LIMITS.statusMessage);
+});
+
 const WATCH = { quiet: 3000, interruptWait: 2000 };
 const QUIET_TEXT = "Claude Code has sent no output for 3 s. The turn still runs, because a long tool run or a background agent can be quiet.";
 const quietNotices = (ctx) => kinds(log(ctx), "notice").filter((line) => line.source === "host" && line.text === QUIET_TEXT);
