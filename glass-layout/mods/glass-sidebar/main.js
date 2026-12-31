@@ -256,7 +256,7 @@ export default class GlassSidebar extends View {
     this.arranged(data, filterOf(), project);
     this.others(data, project);
     if (rail) return;
-    this.per(data, JSON.stringify(["projects", project]), () => projects(data, project));
+    this.projectsOf(data, project);
     this.counts(data, project);
   }
 
@@ -936,7 +936,7 @@ export default class GlassSidebar extends View {
 
   filters(t, data, colors, where) {
     const filter = filterOf(), project = projectOf(), full = Boolean(data.feed.length || data.agents.length || project !== null);
-    this.options = [{ name: null, space: null }, ...this.per(data, JSON.stringify(["projects", project]), () => projects(data, project))];
+    this.options = [{ name: null, space: null }, ...this.projectsOf(data, project)];
     this.here = this.current(data, where);
     if (this.menu === "worktree" && !this.here) this.menu = false;
     this.actions = ACTIONS.map(a => ({ ...a, words: a.key === "other" ? "Other project" : `${a.label} of ${this.here?.name}` }));
@@ -1085,6 +1085,10 @@ export default class GlassSidebar extends View {
 
   arranged(data, filter, project) {
     return this.per(data, JSON.stringify(["arrange", filter, project]), () => arrange(data, filter, project));
+  }
+
+  projectsOf(data, project) {
+    return this.per(data, JSON.stringify(["projects", project]), () => projects(data, project));
   }
 
   others(data, project) {

@@ -16088,3 +16088,54 @@ test("background work prepares no cards while the window is hidden, nor for the 
   draw(view);
   assert.ok(globalThis.ids.includes(away(1001)));
 });
+
+test("a late avatar of a reviewer whom only the details name shows on a search card and on a checked-out card, in the same view, as a sidebar that starts with that avatar draws them", async () => {
+  const { view } = await loadedSidebar();
+  const facts = { reviewers: [{ name: "zed", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW - HOUR, oid: "c0ffee" };
+  const own = { ...store.get(PULLS)[FEATURE_PR], reviewers: [], oid: "c0ffee", updated: NOW - HOUR };
+  save(SEARCH, loaded(30, (i) => (i === 2 ? { ...reviewed(i), reviewers: [], oid: "c0ffee", updated: NOW - HOUR } : reviewed(i))));
+  save(PULLS, { [FEATURE_PR]: own });
+  save(DETAILS, { [urlOf(1002)]: { threads: 0, behind: 0, facts }, [own.url]: { threads: 0, behind: 0, facts } });
+  draw(view);
+  const faces = () => view.data().data.feed.filter((card) => card.pr.url === urlOf(1002) || card.pr.url === own.url).map((card) => card.pr.reviewers.map((r) => [r.name, r.avatar]));
+  assert.deepEqual(faces(), [[["zed", null]], [["zed", null]]]);
+  save(AVATARS, { r1: { next: NOW + 1, kind: "png" }, zed: { next: NOW + 1, kind: "png" } });
+  draw(view);
+  for (const [[name, avatar]] of faces()) assert.ok(name === "zed" && avatar?.endsWith("/zed.png"), String(avatar));
+  await drawsAsFresh(view, [away(1002), CARD]);
+});
+
+test("each store that keeps unchanged pull requests forgets one after two saves that no longer hold it", async () => {
+  const { view } = await loadedSidebar();
+  const url = urlOf(1029), held = () => [view.same.search, view.same.details, view.same.own].map((s) => [s.now, s.was].some((m) => m.has(s === view.same.own ? FEATURE_PR : url)));
+  save(DETAILS, { [url]: { threads: 1, behind: 0, addressed: null } });
+  draw(view);
+  assert.deepEqual(held(), [true, true, true]);
+  livePanes = livePanes.filter((p) => !p.cwd.includes("/shop"));
+  for (let i = 0; i < 2; i++) {
+    save(SEARCH, loaded(29, reviewed));
+    save(DETAILS, {});
+    save(PULLS, {});
+    draw(view);
+  }
+  assert.deepEqual(held(), [false, false, false]);
+});
+
+test("a pane that turns to needs you on a tick with no task due is gathered and arranged on that tick, so the next draw repeats none of it and shows it", async () => {
+  freshHost();
+  parkDetails();
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "blocked" } : p));
+  const before = view.gathered, real = globalThis.host.exec, calls = [];
+  globalThis.host.exec = (...args) => (calls.push(args), real(...args));
+  await tick();
+  globalThis.host.exec = real;
+  assert.deepEqual(calls, []);
+  assert.equal(view.gathered, before + 1);
+  const ready = stepsOf(view);
+  draw(view);
+  assert.deepEqual(stepsOf(view), ready);
+  assert.ok(globalThis.labels.get(CARD).startsWith(REASON.needs), globalThis.labels.get(CARD));
+});
