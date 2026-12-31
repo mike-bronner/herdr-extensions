@@ -1869,9 +1869,32 @@ ESC ] 7501 ; state=<state>:app=agent-chat[:kind=<kind>][:title=<base64>][:msg=<b
 ESC ] 7501 ; state=clear ESC \
 ```
 
-- `title` and `msg` are base64 of UTF-8. Before encoding, the host turns
-  each run of white space into one space, trims the ends, and cuts a title
-  to 192 characters and a message to 2048. An empty field is left out.
+- `title` and `msg` are base64 of UTF-8. Before encoding, the host takes
+  out each terminal control sequence that starts with `ESC [` or U+009B,
+  such as the color code `ESC [31m`, and then each other control
+  character: U+0000 to U+001F, U+007F and U+0080 to U+009F, apart from tab,
+  line feed, vertical tab, form feed and carriage return. It turns each run
+  of white space into one space, trims the ends, and cuts a title to 192
+  bytes of UTF-8 and a message to 2048 bytes. It cuts after the last whole
+  grapheme that fits, so a multi-byte character or a joined emoji is kept
+  whole or left out. A text with no control character that fits is sent as
+  it is. An empty field is left out.
+- Herdr counts these limits in bytes of the decoded UTF-8, and drops a
+  report with a longer `title` or `msg` whole, its `state` included. It
+  also drops a report whose decoded `title` holds ESC, NUL, BEL, DEL or
+  U+009B, or whose decoded `msg` holds ESC. Only these were measured. To be
+  safe, the host takes out the whole C0, DEL and C1 range, white space
+  controls aside. Measured on 2026-12-31:
+  - A title of 192 bytes was taken, and one of 193 bytes was dropped.
+  - A message of 2048 bytes was taken, and one of 2049 bytes was dropped.
+  - A title with ESC, NUL, BEL, DEL or U+009B was dropped, and so was a
+    message with ESC. A zero width space, a bidirectional override and
+    U+FFFD were taken.
+- A host before 1.31.0 cut by characters and kept control characters. So
+  when the first message's first 192 characters took more than 192 bytes,
+  or held a control character other than white space, Herdr dropped every
+  report from the first
+  one that carried that title, and the chat kept the status it had before.
 - `title` is the text, with its paths, of the first message with non-blank
   text that the host sends in this run. Until then it is the last part of
   the session's folder.

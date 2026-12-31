@@ -232,7 +232,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.30.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.31.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -4235,18 +4235,101 @@ test("a blank first prompt keeps the folder as the title, and the next prompt wi
   assert.deepEqual(reports(run.stdout()), [report("idle"), report("working"), report("idle"), report("idle", { title: "Real work" }), report("working", { title: "Real work" })]);
 });
 
-test("the title and message are cut by code points, so a character outside the BMP at the bound stays whole", async (t) => {
-  const prompt = `${"x".repeat(LIMITS.statusTitle - 1)}😀 and more`;
-  const long = `${"y".repeat(LIMITS.statusMessage - "Bash: ".length - 1)}😀 and more`;
+const FAMILY = "👩‍👩‍👧‍👦";
+const fieldText = (field) => new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(field.slice(field.indexOf("=") + 1), "base64"));
+const fieldBytes = (field) => Buffer.from(field.slice(field.indexOf("=") + 1), "base64");
+const reportField = (line, name) => line.split(":").find((part) => part.startsWith(`${name}=`));
+
+test("a long first prompt and a long request with multi-byte characters report idle, working and blocked with a title and a message cut to Herdr's byte limits on a whole character", async (t) => {
+  const prompt = `🚀 Deploy ✅ ${"é".repeat(LIMITS.statusTitle)}`;
+  const long = `echo ${"ü".repeat(1015)}👨‍👩‍👧 rest`;
   const permission = requestOf(PERMISSION, { input: { ...PERMISSION.request.input, command: long } });
   const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), out(turnState("requires_action")), { dir: "pause", ms: 100 }, { ...out(permission), open: true }, awaitGate(ctx, "end")]);
   await ask(ctx, { cmd: "user", text: prompt, paths: [], now: false });
-  const title = [...prompt].slice(0, LIMITS.statusTitle).join("");
-  const msg = [...`Bash: ${long}`].slice(0, LIMITS.statusMessage).join("");
-  assert.ok(title.endsWith("😀") && msg.endsWith("😀"));
+  const title = `🚀 Deploy ✅ ${"é".repeat(88)}`;
+  const msg = `Bash: echo ${"ü".repeat(1015)}`;
   const blocked = report("blocked", { kind: "permission", title, msg });
   await waitFor(() => reports(run.stdout()).at(-1) === blocked);
-  assert.deepEqual(reports(run.stdout()), [report("idle"), report("idle", { title }), report("working", { title }), report("blocked", { title }), blocked]);
+  const sent = reports(run.stdout());
+  assert.deepEqual(sent, [report("idle"), report("idle", { title }), report("working", { title }), report("blocked", { title }), blocked]);
+  for (const line of sent.slice(1)) {
+    assert.equal(fieldBytes(reportField(line, "title")).length, LIMITS.statusTitle);
+    assert.equal(fieldText(reportField(line, "title")), title);
+  }
+  assert.ok(fieldBytes(reportField(blocked, "msg")).length <= LIMITS.statusMessage);
+  assert.equal(fieldText(reportField(blocked, "msg")), msg);
+});
+
+test("the status title and message keep a text within Herdr's byte limits as it is, cut a longer one on a whole grapheme, and cut ASCII to the limit in characters", async () => {
+  const { statusField } = await import(join(SOURCE, "host.mjs"));
+  const max = LIMITS.statusTitle;
+  const cut = (text, limit = max) => {
+    const field = statusField("title", text, limit);
+    if (!field) return "";
+    assert.ok(fieldBytes(field).length <= limit, JSON.stringify(text));
+    return fieldText(field);
+  };
+  const cases = [
+    ["a".repeat(500), "a".repeat(max)],
+    [`Fix\n  the 🚀 bug ✅ ${FAMILY} é`, `Fix the 🚀 bug ✅ ${FAMILY} é`],
+    ["é".repeat(max / 2), "é".repeat(max / 2)],
+    ["é".repeat(max / 2 + 1), "é".repeat(max / 2)],
+    ["é".repeat(max), "é".repeat(max / 2)],
+    [`${"x".repeat(max - 4)}😀`, `${"x".repeat(max - 4)}😀`],
+    [`${"x".repeat(max - 2)}😀 more`, "x".repeat(max - 2)],
+    [`${"x".repeat(max - 3)}€😀`, `${"x".repeat(max - 3)}€`],
+    [`${"x".repeat(max - Buffer.byteLength(FAMILY))}${FAMILY} more`, `${"x".repeat(max - Buffer.byteLength(FAMILY))}${FAMILY}`],
+    [`${"x".repeat(max - 10)}${FAMILY} more`, "x".repeat(max - 10)],
+    [`${"x".repeat(max - 4)}🇺🇸`, "x".repeat(max - 4)],
+    [`${"x".repeat(max - 2)}e\u0301`, "x".repeat(max - 2)],
+    [`${"x".repeat(max - 3)}e\u0301`, `${"x".repeat(max - 3)}e\u0301`],
+  ];
+  for (const [text, expected] of cases) assert.equal(cut(text), expected, JSON.stringify(text));
+  assert.equal(cut(`echo ${"ü".repeat(LIMITS.statusMessage)}`, LIMITS.statusMessage), `echo ${"ü".repeat((LIMITS.statusMessage - 6) / 2)}`);
+  assert.equal(cut(`${"y".repeat(LIMITS.statusMessage * 2)}`, LIMITS.statusMessage), "y".repeat(LIMITS.statusMessage));
+  assert.equal(cut(FAMILY, Buffer.byteLength(FAMILY) - 1), "");
+  for (const empty of ["", "  \n ", undefined, null, 7]) assert.equal(statusField("title", empty, max), "");
+});
+
+test("the status title and message take out terminal color codes and every C0, DEL and C1 control character, still turn white space controls into one space, and keep a text without control characters as it is", async () => {
+  const { statusField } = await import(join(SOURCE, "host.mjs"));
+  const controls = /[\u0000-\u001f\u007f-\u009f]/;
+  const every = Array.from({ length: 0xa0 }, (_, code) => String.fromCharCode(code)).filter((char) => controls.test(char)).join("x");
+  for (const [name, max] of [["title", LIMITS.statusTitle], ["msg", LIMITS.statusMessage]]) {
+    const cut = (text) => {
+      const field = statusField(name, text, max);
+      assert.ok(field.startsWith(`:${name}=`), JSON.stringify(text));
+      return fieldText(field);
+    };
+    assert.equal(cut("\u001b[31mFAILED\u001b[0m build \u001b[1;32m✓\u001b[0m"), "FAILED build ✓");
+    assert.equal(cut("\u009b1;33mwarn\u009b0m done"), "warn done");
+    assert.equal(cut("a\u0000b\u0007c\u007fd\u0085e\u001bf\u001fg"), "abcdefg");
+    assert.equal(cut("line one\r\n\tline two\u000b\u000c end"), "line one line two end");
+    assert.equal(cut("a\u200bb\u202ec\ufffd d"), "a\u200bb\u202ec\ufffd d");
+    assert.ok(!controls.test(cut(every)));
+    assert.equal(cut(`\u001b[1m${"é".repeat(max)}\u001b[0m`), "é".repeat(max / 2));
+  }
+});
+
+test("a host in a folder whose name is longer than the title limit reports an idle title cut to whole characters, with its control characters taken out", async (t) => {
+  const ctx = setup(t);
+  ctx.project = join(ctx.base, `\u001b[1m${"🚀".repeat(50)}`);
+  mkdirSync(ctx.project);
+  const result = await host(ctx, ["run", "--id", ID]);
+  const title = "🚀".repeat(LIMITS.statusTitle / 4);
+  assert.equal(reports(result.stdout)[0], report("idle", { title }));
+  assert.equal(fieldBytes(reportField(reports(result.stdout)[0], "title")).length, LIMITS.statusTitle);
+});
+
+test("a long question with multi-byte characters and color codes gives a blocked message cut to Herdr's byte limit on a whole character", async (t) => {
+  const ctx = setup(t);
+  const asked = QUESTION.request.input.questions[0];
+  const question = { ...out(requestOf(QUESTION, { input: { ...QUESTION.request.input, questions: [{ ...asked, question: `\u001b[33mPick\u001b[0m ${"ä".repeat(1023)}👍🏽 now` }] } })), withdraw: true };
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turnState("running"), turn(), turnState("requires_action"), { dir: "pause", ms: 100 }, question, turnState("running"), ended(), turnState("idle")]) });
+  const msg = `Pick ${"ä".repeat(1021)}`;
+  const blocked = reports(result.stdout).filter((line) => line.includes(":kind="));
+  assert.deepEqual(blocked, [report("blocked", { kind: "question", msg })]);
+  assert.ok(fieldBytes(reportField(blocked[0], "msg")).length <= LIMITS.statusMessage);
 });
 
 const WATCH = { quiet: 3000, interruptWait: 2000 };
@@ -5000,7 +5083,7 @@ test("a running host names its push port and token in state.json, pushes each lo
   await client.opened;
   client.send({ t: "hello", token: target.token });
   const [welcome] = await client.next(1);
-  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.30.0" });
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.31.0" });
   client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
   const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
   const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));

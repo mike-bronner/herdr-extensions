@@ -541,8 +541,17 @@ export function createLog(dir, state, wrote, pushed = () => {}) {
   };
 }
 
-function statusField(name, text, max) {
-  const value = typeof text === "string" ? [...text.replace(/\s+/g, " ").trim()].slice(0, max).join("") : "";
+const GRAPHEMES = new Intl.Segmenter();
+const CONTROLS = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g;
+
+export function statusField(name, text, max) {
+  let value = "";
+  let size = 0;
+  for (const { segment } of GRAPHEMES.segment(typeof text === "string" ? text.replace(CONTROLS, "").replace(/\s+/g, " ").trim() : "")) {
+    size += bytes(segment);
+    if (size > max) break;
+    value += segment;
+  }
   return value ? `:${name}=${Buffer.from(value).toString("base64")}` : "";
 }
 
