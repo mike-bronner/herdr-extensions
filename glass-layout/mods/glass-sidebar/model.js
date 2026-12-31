@@ -3,7 +3,7 @@ import { headKey, ignoredIn, mergeChecks, repoOf, sortedChecks, unsettled } from
 import { pullBranch } from "./repos.js";
 
 export const INBOX = ["blocked", "working", "done"];
-export const SECTIONS = ["blocked", "done", "working", "review", "idle", "waiting", "handoff"];
+export const SECTIONS = ["blocked", "done", "working", "idle", "waiting", "review", "handoff"];
 export const OPEN = "glass-sidebar.open";
 export const FILTER = "glass-sidebar.filter";
 export const PROJECT = "glass-sidebar.project";
