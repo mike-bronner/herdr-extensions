@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCo
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, hangsOnBranch, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueCard, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, countPill, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { BRANCHES, Branches, Checkouts, Worktrees, branchHere, localBranches, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, heldConflicts, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts, withIssue } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, heldConflicts, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withDetails, withFacts, withIssue } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { MERGES, Merges, mergeClones, mergeFor, mergesOf } from "./merges.js";
@@ -394,10 +394,9 @@ export default class GlassSidebar extends View {
 
   ask(cx) {
     const found = this.search.shown(), local = Object.values(this.pulls.shown()), asked = askable([...local, ...found.mine, ...found.review]);
-    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now(), local)) return;
-    const groups = batches(askable([...local, ...found.mine.slice(0, CAP), ...found.review.slice(0, CAP)]), asked);
+    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now(), asked)) return;
     cx.spawn(async () => {
-      await this.details.look(groups, shared(DETAILS));
+      await this.details.look(batches(asked), shared(DETAILS), this.details.asking, found.me, new Set(found.review.map(pr => pr.url)));
       const shown = this.details.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) save(DETAILS, shown);
     });
@@ -1101,7 +1100,7 @@ export default class GlassSidebar extends View {
   dress(pr, { faces, details }, branch, now = Date.now()) {
     if (!pr) return pr;
     this.dressed++;
-    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? heldConflicts(withFacts(pr, facts, holding(pr, facts, asked, now)), now) : pr;
+    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? heldConflicts(withFacts(pr, facts, holding(pr, facts, asked, now)), now) : withDetails(pr, facts);
     return { ...known, ...seen, issue: withIssue(known.issue, linked), authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: known.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
   }
 
