@@ -364,6 +364,24 @@ export class Kept {
   }
 }
 
+export class Same {
+  constructor() {
+    this.was = new Map();
+    this.now = new Map();
+  }
+
+  of(key, value) {
+    const text = JSON.stringify(value), kept = this.now.get(key) ?? this.was.get(key), same = kept?.text === text ? kept.value : value;
+    this.now.set(key, { text, value: same });
+    return same;
+  }
+
+  turn() {
+    this.was = this.now;
+    this.now = new Map();
+  }
+}
+
 export function spans(sizes, gap, from, to, keep = new Set()) {
   const out = [];
   let y = 0, skip = null;

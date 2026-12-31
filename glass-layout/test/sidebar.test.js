@@ -11238,7 +11238,7 @@ test("with every section folded and usage figures present, the rings' keyboard s
   store.set("glass-sidebar.folded", ["blocked", "done", "working", "idle", "waiting", "handoff", "away", "others"]);
   store.set("usage.rings", TWO_RINGS);
   const { view, focus } = await mount();
-  store.set(SEARCH, loaded(5));
+  save(SEARCH, loaded(5));
   globalThis.viewport = SCREEN;
   focus.focus();
   draw(view);
@@ -15958,4 +15958,133 @@ test("a search card saved by the earlier version drops its prior facts in memory
   assert.deepEqual(priors(), { 7: false, 8: true });
   const withPrior = new Set(view.search.shown().mine.filter((pr) => Object.hasOwn(pr, "prior")).map((pr) => pr.number));
   assert.deepEqual([...withPrior], [8]);
+});
+
+const { Same } = await import("../mods/glass-sidebar/model.js");
+
+test("Same hands back the value it kept for a key while the new value reads the same as text, the new value once it differs, and forgets a key that two rounds in a row did not hand it", () => {
+  const same = new Same(), a = { n: 1, list: ["x"] };
+  assert.equal(same.of("a", a), a);
+  same.turn();
+  assert.equal(same.of("a", { n: 1, list: ["x"] }), a);
+  const b = { n: 2, list: ["x"] };
+  assert.equal(same.of("a", b), b);
+  assert.equal(same.of("a", { n: 2, list: ["x"] }), b);
+  same.turn();
+  same.turn();
+  const c = { n: 2, list: ["x"] };
+  assert.equal(same.of("a", c), c);
+  assert.equal(same.of("other", { n: 2, list: ["x"] }) === c, false);
+});
+
+const drawingOf = (ids) => {
+  const flat = (v) => (typeof v === "function" ? (v.__log ? flat(v.__log) : null) : Array.isArray(v) ? v.map(flat) : v);
+  return JSON.stringify(ids.map((id) => flat(globalThis.logs.get(id) ?? null)));
+};
+const drawsAsFresh = async (view, ids) => {
+  draw(view);
+  const was = drawingOf(ids);
+  draw((await mount()).view);
+  assert.equal(drawingOf(ids), was);
+};
+const RAILED = tree(RAIL);
+const reviewed = (i) => ({ reviewers: [{ name: `r${i}`, state: "approved" }], branch: `b${i}` });
+
+test("a details save dresses again only the pull requests whose own details changed, even when Herdr hands over fresh copies, and each card draws exactly as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed;
+  save(DETAILS, { [urlOf(1001)]: { threads: 2, behind: 1, addressed: null }, [urlOf(1002)]: { threads: 5, behind: 0, addressed: null } });
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.equal(view.data().data.feed.find((card) => card.url === urlOf(1002)).pr.threads, 5);
+  save(DETAILS, structuredClone(store.get(DETAILS)));
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  await drawsAsFresh(view, [away(1001), away(1002), away(1003), CARD]);
+});
+
+test("a search save dresses again only the pull requests the search lists differently, and each card draws exactly as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed;
+  save(SEARCH, loaded(30, (i) => ({ ...reviewed(i), ...(i === 3 && { title: "Renamed 3" }) })));
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(textsIn(globalThis.logs.get(away(1003))).includes("Renamed 3"));
+  assert.ok(textsIn(globalThis.logs.get(away(1004))).includes("Saved 1004"));
+  await drawsAsFresh(view, [away(1002), away(1003), away(1004)]);
+});
+
+test("an avatar save dresses again only the pull requests that show that person, and their faces draw exactly as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed, avatar = () => view.data().data.feed.find((card) => card.url === urlOf(1002)).pr.reviewers[0].avatar;
+  assert.equal(avatar(), null);
+  save(AVATARS, { r1: { next: NOW + 1, kind: "png" }, r2: { next: NOW + 1, kind: "png" } });
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(avatar().endsWith("/r2.png"), avatar());
+  await drawsAsFresh(view, [away(1001), away(1002), away(1003)]);
+});
+
+test("a pull request held on its earlier head's details is dressed again when its 2 minutes end, with no other pull request dressed again, and draws as a sidebar that starts then", async () => {
+  const facts = { reviewers: [{ name: "ada", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW - HOUR, oid: "old" };
+  freshHost();
+  const { view } = await mount();
+  save(SEARCH, loaded(5, (i) => (i === 0 ? { oid: "new", updated: NOW - 1000, seen: NOW - 1000 } : {})));
+  save(DETAILS, { [urlOf(1000)]: { threads: 0, behind: 0, facts } });
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${away(1000)}-face-0`));
+  const before = view.dressed;
+  Date.now = () => NOW - 1000 + HOLD;
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(!globalThis.ids.includes(`${away(1000)}-face-0`));
+  await drawsAsFresh(view, [away(1000), away(1001)]);
+});
+
+test("a save of the pull request on a checked-out branch dresses it again only when its content changed, and its card draws as in a sidebar that starts with that save", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.dressed;
+  save(PULLS, structuredClone(store.get(PULLS)));
+  draw(view);
+  assert.equal(view.dressed, before);
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: true, title: "Port the parser again", reviewers: [] } });
+  draw(view);
+  assert.equal(view.dressed, before + 1);
+  assert.ok(textsIn(globalThis.logs.get(CARD)).includes("Port the parser again"));
+  await drawsAsFresh(view, [CARD]);
+});
+
+test("a search answer that arrives in the background is gathered, dressed and arranged before the next draw, so that draw repeats none of it and shows the answer, in the list and in the rail", async () => {
+  for (const layout of [tree(), RAILED]) {
+    freshHost();
+    shownLayout = layout;
+    parkDetails();
+    found.mine = [mine(7), mine(8)];
+    const { view, tick } = await mount();
+    draw(view);
+    await tick();
+    const ready = stepsOf(view);
+    assert.ok(ready.dressed >= 2, JSON.stringify(ready));
+    draw(view);
+    assert.deepEqual(stepsOf(view), ready);
+    assert.ok(globalThis.ids.includes(layout === RAILED ? `rail-pr-${JSON.stringify([urlOf(7)])}` : away(7)));
+  }
+});
+
+test("background work prepares no cards while the window is hidden, nor for the control row or the hover overlay, and the next draw shows the saved data", async () => {
+  freshHost();
+  const { view } = await mount();
+  shownWindow = { ...shownWindow, visible: false };
+  save(SEARCH, loaded(3));
+  const hidden = stepsOf(view);
+  view.ready();
+  assert.deepEqual(stepsOf(view), hidden);
+  shownWindow = { ...shownWindow, visible: true };
+  for (const part of ["top", "peek"]) {
+    const other = (await mount(part)).view, was = stepsOf(other);
+    other.ready();
+    assert.deepEqual(stepsOf(other), was, part);
+  }
+  draw(view);
+  assert.ok(globalThis.ids.includes(away(1001)));
 });
