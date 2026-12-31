@@ -1,14 +1,14 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
+import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, hangsOnBranch, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueCard, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, countPill, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { BRANCHES, Branches, Checkouts, Worktrees, branchHere, localBranches, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, heldConflicts, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts, withIssue } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { MERGES, Merges, mergeClones, mergeFor, mergesOf } from "./merges.js";
-import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
+import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, named, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
 
 const PARTS = ["top", "list", "peek", "ask", "clones"];
 const REACH = "keyboard";
@@ -326,8 +326,8 @@ export default class GlassSidebar extends View {
       shareMerges();
     });
     const shareBranches = () => save(BRANCHES, this.branches.shown()), reads = new Map();
-    for (const card of feed) if (card.url) for (const { path } of card.clones ?? []) reads.set(path, { key: path, machine: null, cwd: path });
-    if (this.branches.keep(new Set([...reads.keys(), ...this.kept.clones.of(stampOf(CLONES), () => shared(CLONES)).map(c => c.path)]))) shareBranches();
+    for (const card of feed) if (hangsOnBranch(card)) for (const { path, common } of card.homes ?? []) if (!reads.has(common)) reads.set(common, { key: common, machine: null, cwd: path });
+    if (this.branches.keep(new Set([...reads.keys(), ...this.kept.clones.of(stampOf(CLONES), () => shared(CLONES)).map(c => c.common)]))) shareBranches();
     for (const clone of this.branches.take(reads, Date.now())) cx.spawn(async () => {
       if (await this.branches.look(clone)) shareBranches();
     });
@@ -994,12 +994,17 @@ export default class GlassSidebar extends View {
       const id = `card-${card.key}`;
       add(id, card.pr ? "pr" : "agent", () => card.pr ? this.prCard(t, card, now, width) : this.agentCard(t, card, now), [{ id, act: this.act(card) }], { halo: id, held: heldOf(card), section });
     };
-    for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place(status));
+    const asked = moreOf(shared(MORE)), mores = data.more.filter(m => filter === "all" || m.kind === filter), reviewed = sections.some(s => s.status === "review");
+    const loadMore = (kind, extra = {}) => mores.filter(m => m.kind === kind).forEach(more => add(`feed-more-${kind}`, "more", () => this.moreRow(t, more, asked[kind]), [this.moreStop(kind)], { halo: `feed-more-${kind}`, ...extra }));
+    for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) {
+      cards.forEach(place(status));
+      if (status === "review") loadMore("review", { section: "review" });
+    }
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
       away.forEach(place("away"));
-      const asked = moreOf(shared(MORE));
-      for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(`feed-more-${more.kind}`, "more", () => this.moreRow(t, more, asked[more.kind]), [this.moreStop(more.kind)], { halo: `feed-more-${more.kind}` });
+      loadMore("mine");
     }
+    if (!reviewed) loadMore("review");
     const others = this.others(data, project);
     if (others.length && !section("others", "others", "Other panes", others.reduce((n, c) => n + c.rows.length, 0))) return out;
     for (const card of others) {
@@ -1031,8 +1036,9 @@ export default class GlassSidebar extends View {
       const data = gather({ panes: ps, spaces: all, agents: crew, checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away, ignores: ignoresOf(ignoring) });
       const local = localOf(data.checkouts), opening = openingOf();
       for (const card of data.feed) {
-        if (card.url) card.clones = this.matches.of(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);
-        if (card.url) card.local = branchHere(card.pr, card.repo, card.clones, branches);
+        if (card.url) card.homes = this.matches.homes(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);
+        if (card.url) card.clones = named(card.homes);
+        if (card.url) card.local = branchHere(card.pr, card.repo, card.homes, branches);
         card.opening = holds(card, opening) && !asking(opening[card.pr.url]);
         card.merge = mergeFor(merges, card.pr);
       }

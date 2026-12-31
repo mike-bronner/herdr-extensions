@@ -183,6 +183,8 @@ export const setFilter = filter => setShared(FILTER, filter);
 
 export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kinds.includes(filter) || card.reason === "needs");
 
+export const hangsOnBranch = card => Boolean(card.url) && !card.handed && card.kinds.includes("mine");
+
 const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.status === "idle" && !card.kinds.includes("mine") ? "review" : card.url && !card.local ? "away" : card.status === "idle" && card.waiting ? "waiting" : card.status;
 
 export const projectOf = (saved = shared(PROJECT)) => typeof saved === "string" && saved ? saved : null;

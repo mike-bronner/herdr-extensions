@@ -49,7 +49,7 @@ const wantedOf = repos => [repos].flat().filter(r => typeof r === "string" && r)
 function savedFor(wants, saved) {
   const found = new Map(), want = repo => wants.includes(repo);
   for (const c of saved) {
-    if (c.remotes.some(r => want(r.repo))) found.set(c.common, { path: c.path, name: c.name, open: false, origin: c.remotes.some(r => r.name === "origin" && want(r.repo)) });
+    if (c.remotes.some(r => want(r.repo))) found.set(c.common, { path: c.path, common: c.common, name: c.name, open: false, origin: c.remotes.some(r => r.name === "origin" && want(r.repo)) });
   }
   return found;
 }
@@ -64,15 +64,17 @@ function matched(wants, local, saved) {
   for (const { common, path, remotes } of local) {
     if (!remotes.some(repo => wants.includes(repo))) continue;
     const seen = found.get(common);
-    if (!seen?.open) found.set(common, { path: seen?.path ?? path, name: folderName(common), open: true, origin: seen?.origin ?? false });
+    if (!seen?.open) found.set(common, { path: seen?.path ?? path, common, name: folderName(common), open: true, origin: seen?.origin ?? false });
   }
   return [...found.values()].sort((a, b) => (b.open - a.open) || (b.origin - a.origin) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .map(({ path, name }) => ({ path, name }));
+    .map(({ path, common, name }) => ({ path, common, name }));
 }
+
+export const named = homes => homes.map(({ path, name }) => ({ path, name }));
 
 export function clonesFor(repos, checkouts, saved) {
   const wants = wantedOf(repos);
-  return wants.length ? matched(wants, localOf(checkouts), savedFor(wants, saved)) : [];
+  return wants.length ? named(matched(wants, localOf(checkouts), savedFor(wants, saved))) : [];
 }
 
 export class Matches {
@@ -83,6 +85,10 @@ export class Matches {
   }
 
   of(repos, local, saved) {
+    return named(this.homes(repos, local, saved));
+  }
+
+  homes(repos, local, saved) {
     const wants = wantedOf(repos), key = JSON.stringify(wants);
     if (!wants.length) return [];
     if (saved !== this.saved) [this.saved, this.by] = [saved, new Map()];

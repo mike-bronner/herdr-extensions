@@ -158,11 +158,11 @@ export const localBranches = saved => new Map(Object.entries(branchesOf(saved)).
   tracks: new Set(r.branches.filter(b => b.length === 3).map(([, repo, branch]) => JSON.stringify([repo, branch]))),
 }]));
 
-export function branchHere(pr, repo, clones, held) {
+export function branchHere(pr, repo, homes, held) {
   const base = typeof repo === "string" ? repo.toLowerCase() : null, head = typeof pr?.head === "string" ? pr.head.toLowerCase() : null;
   if (!pr?.branch || !base || (pr.fork && !head)) return false;
-  return (clones ?? []).some(({ path }) => {
-    const r = held.get(path);
+  return (homes ?? []).some(({ common }) => {
+    const r = held.get(common);
     if (!r) return false;
     if (!pr.fork) return r.remotes.has(base) && r.names.has(pr.branch);
     return (r.remotes.has(base) || r.remotes.has(head)) && ((r.free.has(pr.branch) && r.remotes.has(head)) || r.tracks.has(JSON.stringify([head, pr.branch])));
