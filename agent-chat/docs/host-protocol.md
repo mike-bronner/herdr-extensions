@@ -1871,7 +1871,17 @@ ESC ] 7501 ; state=clear ESC \
 
 - `title` and `msg` are base64 of UTF-8. Before encoding, the host turns
   each run of white space into one space, trims the ends, and cuts a title
-  to 192 characters and a message to 2048. An empty field is left out.
+  to 192 bytes of UTF-8 and a message to 2048 bytes. It cuts after the last
+  whole grapheme that fits, so a multi-byte character or a joined emoji is
+  kept whole or left out. A text that fits is sent as it is. An empty field
+  is left out.
+- Herdr counts these limits in bytes of the decoded UTF-8, and drops a
+  report with a longer `title` or `msg` whole, its `state` included. Measured
+  on 2026-12-31: a title of 192 bytes was taken and one of 193 bytes was
+  dropped, and a message of 2048 bytes was taken and one of 4096 bytes was
+  dropped. A host before 1.31.0 cut by characters, so a first message with
+  emoji or other multi-byte characters in its first 192 characters lost
+  every report of its run, and the chat kept its first `idle`.
 - `title` is the text, with its paths, of the first message with non-blank
   text that the host sends in this run. Until then it is the last part of
   the session's folder.
