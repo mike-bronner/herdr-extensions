@@ -1881,8 +1881,10 @@ ESC ] 7501 ; state=clear ESC \
   it is. An empty field is left out.
 - Herdr counts these limits in bytes of the decoded UTF-8, and drops a
   report with a longer `title` or `msg` whole, its `state` included. It
-  also drops a report whose decoded `title` or `msg` holds a control
-  character. Measured on 2026-12-31:
+  also drops a report whose decoded `title` holds ESC, NUL, BEL, DEL or
+  U+009B, or whose decoded `msg` holds ESC. Only these were measured. To be
+  safe, the host takes out the whole C0, DEL and C1 range, white space
+  controls aside. Measured on 2026-12-31:
   - A title of 192 bytes was taken, and one of 193 bytes was dropped.
   - A message of 2048 bytes was taken, and one of 2049 bytes was dropped.
   - A title with ESC, NUL, BEL, DEL or U+009B was dropped, and so was a
@@ -1890,7 +1892,8 @@ ESC ] 7501 ; state=clear ESC \
     U+FFFD were taken.
 - A host before 1.31.0 cut by characters and kept control characters. So
   when the first message's first 192 characters took more than 192 bytes,
-  or held a control character, Herdr dropped every report from the first
+  or held a control character other than white space, Herdr dropped every
+  report from the first
   one that carried that title, and the chat kept the status it had before.
 - `title` is the text, with its paths, of the first message with non-blank
   text that the host sends in this run. Until then it is the last part of
