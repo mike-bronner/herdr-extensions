@@ -70,7 +70,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip, prPill, pillWidth, issueWidth } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, HEADING, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip, prPill, pillWidth, issueWidth } = await import("../mods/glass-sidebar/look.js");
 const { BRANCHES, Branches, Checkouts, LINKS, READ, RETRY, WAIT, branchHere, localBranches, pullBranch, readBranches, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue, HOLD, holding } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -3031,7 +3031,7 @@ test("the open sidebar lists pull request cards by the section of their most urg
   await tick();
   draw(view);
   assert.deepEqual(cardIds(), SECTIONED.map(cardOf));
-  assert.deepEqual(SECTIONED.map((b) => sectionOf(cardOf(b))), ["section-blocked", "section-done", "section-working", "section-idle", "section-idle", "section-idle"]);
+  assert.deepEqual(SECTIONED.map((b) => sectionOf(cardOf(b))), ["section-blocked", "section-done", "section-working", "section-review", "section-idle", "section-idle"]);
   const ids = ATTENTION.map(cardOf);
   assert.deepEqual(REASONS, ATTENTION);
   assert.equal(new Set(Object.values(REASON)).size, ATTENTION.length);
@@ -3619,7 +3619,7 @@ test("a pull request with no pane whose head branch GitHub does not name shows i
   assert.deepEqual(svgsIn(place), []);
 });
 
-test("open pull requests that ask for Mike's review show as to-review cards, in their section when a pane has their branch and below the sections before Mike's own when none does, and name their author", async () => {
+test("open pull requests that ask for Mike's review show as to-review cards under To review, with a pane or with none, while his own pull request with no pane stays on GitHub only, and name their author", async () => {
   feedFixture();
   found.review = [...found.review, asked(31, { author: { login: "sam" } })];
   found.mine = [mine(9, { reviewDecision: "CHANGES_REQUESTED" })];
@@ -3627,9 +3627,10 @@ test("open pull requests that ask for Mike's review show as to-review cards, in 
   await tick();
   draw(view);
   const ids = cardIds();
-  assert.deepEqual(ids, [...SECTIONED.map(cardOf), away(31), away(9)]);
-  assert.equal(sectionOf(cardOf("asked")), "section-idle");
-  assert.equal(sectionOf(away(31)), "away");
+  assert.deepEqual(new Set(ids.slice(3, 5)), new Set([cardOf("asked"), away(31)]));
+  assert.deepEqual([...ids.slice(0, 3), ...ids.slice(5)], [...SECTIONED.filter((b) => b !== "asked").map(cardOf), away(9)]);
+  for (const id of [cardOf("asked"), away(31)]) assert.equal(sectionOf(id), "section-review", id);
+  assert.equal(sectionOf(away(9)), "away");
   for (const id of [away(31), cardOf("asked")]) assert.ok(globalThis.labels.get(id).startsWith(REASON.asked), id);
   assert.ok(!globalThis.labels.get(away(9)).includes(REASON.asked));
   assert.ok(globalThis.labels.get(away(31)).includes("sam"));
@@ -3944,7 +3945,7 @@ test("a pull request from the search stays a one-line card that opens in the bro
   draw(view);
   const shop = (n) => `card-${JSON.stringify([`https://github.com/acme/shop/pull/${n}`])}`;
   for (const id of [away(7), shop(8), shop(9)]) {
-    assert.equal(sectionOf(id), "away", id);
+    assert.equal(sectionOf(id), id === shop(9) ? "section-review" : "away", id);
     assert.ok(globalThis.logs.has(`${id}-away`), id);
     click(id);
   }
@@ -4127,7 +4128,7 @@ test("the keyboard reaches the chips first: Right and Left move the choice, Ente
     assert.ok(globalThis.tracked.includes(FILTER_ROW), key);
   }
   assert.deepEqual(steps, ["mine", "review", "review", "mine", "all", "all", "mine", "review", "all"]);
-  const next = [PROJECT_PILL, WT_BUTTON, "section-blocked", AGENT("p1"), "section-done", AGENT("p3"), "section-working", CARD, "away", away(31)].map((id) => {
+  const next = [PROJECT_PILL, WT_BUTTON, "section-blocked", AGENT("p1"), "section-done", AGENT("p3"), "section-working", CARD, "section-review", away(31)].map((id) => {
     press(view, "down");
     return globalThis.tracked.includes(id);
   });
@@ -6270,7 +6271,8 @@ test("a pull request is not handed off when Mike is its only assignee in any cas
   draw(view);
   assert.ok(!globalThis.ids.includes(HANDOFF));
   assert.equal(sectionOf(CARD), "section-idle");
-  for (const n of [7, 8, 9, 10, 11, 12, 31]) assert.equal(sectionOf(away(n)), "away", String(n));
+  for (const n of [7, 8, 9, 10, 11, 12]) assert.equal(sectionOf(away(n)), "away", String(n));
+  assert.equal(sectionOf(away(31)), "section-review");
 });
 
 test("a pull request is handed off only once Mike's login is known, by authorship or by the author:@me search", () => {
@@ -9774,9 +9776,13 @@ test("folding, the filters, the project filter and the load button work over a l
   draw(view);
   click("away");
   draw(view);
+  assert.equal(sectionOf(away(5)), "section-review");
+  click("section-review");
+  draw(view);
   assert.ok(!globalThis.ids.some((id) => /^card-\[/.test(id ?? "")));
   assert.deepEqual(skips(ROWS), []);
   click("away");
+  click("section-review");
   click("filter-review");
   draw(view);
   assert.deepEqual(cardIds(), [away(5)]);
@@ -11708,13 +11714,14 @@ test("a pull request shaped like decisioncloud 22603, by Rick, with Mike's chang
   assert.equal(placeOne(pr), "waiting");
 });
 
-test("someone else's pull request that asks Mike for a review, directly or through a team, or is assigned to him, stays in Idle", () => {
+test("someone else's pull request that the review search finds, asked of Mike directly or through a team, sits under To review, and one that asks him before the search finds it or is assigned to him stays in Idle", () => {
   const direct = othersPull({ reviewers: [{ name: "Mike", state: "waiting" }] });
   assert.equal(placeOne(direct), "idle", "asked directly, before the review search finds it");
+  assert.equal(placeOne(direct, { review: [direct], total: { review: 1 } }), "review", "asked directly, found by the review search");
   const searched = othersPull();
-  assert.equal(placeOne(searched, { review: [searched], total: { review: 1 } }), "idle", "found by the review search");
+  assert.equal(placeOne(searched, { review: [searched], total: { review: 1 } }), "review", "found by the review search");
   const team = othersPull({ reviewers: [{ name: "core", state: "waiting", team: true }] });
-  assert.equal(placeOne(team, { review: [team], total: { review: 1 } }), "idle", "asked through a team");
+  assert.equal(placeOne(team, { review: [team], total: { review: 1 } }), "review", "asked through a team");
   assert.equal(placeOne(othersPull({ assignees: ["Mike"] })), "idle", "assigned to Mike");
   assert.equal(placeOne(othersPull({ assignees: ["rick", "mike"] })), "idle", "assigned to Mike and the author");
 });
@@ -11794,13 +11801,13 @@ test("a review asked of Mike, a card in Needs you, Done or Working, a Handed off
   assert.deepEqual([shown.sections, shown.away.map((c) => c.pr.number)], [[], [1]]);
 });
 
-test("someone else's pull request that would wait on others stays in Needs you, Done or Working with its agent, and On GitHub only keeps it", () => {
+test("someone else's pull request that would wait on others stays in Needs you, Done or Working with its agent, and To review keeps one that asks for Mike's review", () => {
   const pr = othersPull();
   for (const status of ["blocked", "done", "working"]) assert.equal(placeOne(pr, {}, idleOn("a").map((p) => ({ ...p, status }))), status, status);
   const asked = othersPull({ reviewers: [{ name: "mike", state: "waiting" }] });
   const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [], review: [asked], total: { review: 1 } } });
   const shown = arrange({ ...github, feed: github.feed.map((card) => ({ ...card, waiting: true })) }, "all");
-  assert.deepEqual([shown.sections, shown.away.map((c) => c.pr.number)], [[], [1]]);
+  assert.deepEqual([shown.sections.map((s) => [s.status, s.cards.map((c) => c.pr.number)]), shown.away], [[["review", [1]]], []]);
   assert.equal(placeOne(othersPull({ assignees: ["sam"] })), "waiting", "someone else's pull request is never handed off");
 });
 
@@ -15279,4 +15286,196 @@ test("a pull request whose branch is a local branch with no checkout, in a repo 
   draw(view);
   assert.equal(sectionOf(shop), "section-idle");
   assert.ok(promisesWorktree(shop));
+});
+
+const REVIEW = "section-review";
+const reviewFixture = () => {
+  livePanes = livePanes.map((p) => (["p3", "p7"].includes(p.pane) ? { ...p, status: "idle" } : p));
+  alone("p3", "s4");
+  prs.feature = [open(412, { author: { login: "sam" } })];
+  found.review = [node(412), asked(31)];
+  found.mine = [mine(8)];
+};
+const reviewMounted = async (part = "list", extra = {}) => {
+  const mounted = await mount(part, extra);
+  await mounted.tick();
+  draw(mounted.view);
+  return mounted;
+};
+const headingsShown = () => [...new Set(globalThis.ids.filter((id) => /^(section-[a-z]+|away|others)$/.test(id ?? "")))];
+const reviewPlaces = (pr, data) => {
+  const { sections, away: rest } = arrange(data, "all");
+  return [...sections.flatMap((s) => s.cards.map((c) => [s.status, c])), ...rest.map((c) => ["away", c])]
+    .filter(([, c]) => [c.pr, ...(c.extra ?? [])].some((p) => p?.url === pr.url)).map(([status]) => status);
+};
+
+test("a review request with no busy agent sits under To review once, with a pane, with only a worktree of an open repo, with only a local branch and with nothing on this computer", () => {
+  const pr = othersPull({}, 2, "b"), away = { review: [pr], total: { review: 1 } };
+  assert.deepEqual(reviewPlaces(pr, oneSpace(idleOn("b"), { b: pr }, away)), ["review"]);
+  const tree = gather({
+    panes: idleOn("a"), spaces: [{ id: "sA", name: "a", tabs: [{ id: "tA" }] }], agents: [],
+    checkoutOf: (p) => ({ repo: "R", name: "shop", id: p.cwd, main: false, branch: p.branch, remotes: [] }),
+    pullOf: (_r, branch) => (branch === "b" ? pr : null), treesOf: () => [{ id: "/wt/b", branch: "b", main: false, machine: null, path: "/wt/b" }],
+    away: { me: "mike", mine: [], ...away },
+  });
+  assert.ok(tree.feed.some((card) => card.place?.folder === "/wt/b" && card.pr === pr));
+  assert.deepEqual(reviewPlaces(pr, tree), ["review"]);
+  for (const local of [true, false, undefined]) {
+    const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [], ...away } });
+    github.feed.forEach((card) => { card.local = local; });
+    assert.deepEqual(reviewPlaces(pr, github), ["review"], String(local));
+  }
+  const own = pullAt(3, "c"), mineOnly = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [own], review: [], total: {} } });
+  assert.deepEqual(reviewPlaces(own, mineOnly), ["away"]);
+});
+
+test("a review request whose agent needs Mike, works or is done stays in that status section, and a card leaves To review for the section the present rules give it once the search no longer asks Mike", () => {
+  const pr = othersPull(), asked = { review: [pr], total: { review: 1 } };
+  assert.equal(placeOne(pr, asked), "review");
+  for (const status of ["blocked", "done", "working"]) assert.equal(placeOne(pr, asked, idleOn("a").map((p) => ({ ...p, status }))), status, status);
+  assert.equal(placeOne(pr), "waiting");
+  const assigned = othersPull({ assignees: ["mike"] });
+  assert.equal(placeOne(assigned, { review: [assigned], total: { review: 1 } }), "review");
+  assert.equal(placeOne(assigned), "idle");
+});
+
+test("a card that holds one of Mike's own pull requests beside a review request sits where the rules before To review put it", () => {
+  const panes = idleOn("a", "b"), asking = othersPull({}, 2, "b"), away = { review: [asking], total: { review: 1 } };
+  const place = (a, at = panes) => placedIn(oneSpace(at, { a, b: asking }, away).feed);
+  assert.equal(place(pullAt(1, "a")), "idle");
+  assert.equal(place(waitingOn()), "idle");
+  assert.equal(place(pullAt(1, "a", { assignees: ["sam"] })), "idle");
+  for (const status of ["blocked", "done", "working"]) assert.equal(place(pullAt(1, "a"), panes.map((p) => ({ ...p, status }))), status, status);
+  const mixed = oneSpace(panes, { a: pullAt(1, "a"), b: asking }, away).feed[0];
+  assert.deepEqual([...mixed.kinds].sort(), ["mine", "review"]);
+});
+
+test("To review sits directly above Idle with its count and spoken label, in the list, the hover overlay and the rail, and holds a review request with a pane and one on GitHub only once each", async () => {
+  reviewFixture();
+  const { view } = await reviewMounted();
+  const placed = () => {
+    for (const id of [CARD, away(31)]) {
+      assert.equal(sectionOf(id), REVIEW, id);
+      assert.equal(globalThis.ids.filter((x) => x === id).length, 1, id);
+    }
+    assert.equal(sectionOf(AGENT("p3")), "section-idle");
+    assert.equal(sectionOf(away(8)), "away");
+    const headings = headingsShown();
+    assert.deepEqual(headings.slice(headings.indexOf(REVIEW) - 1, headings.indexOf(REVIEW) + 2), ["section-blocked", REVIEW, "section-idle"]);
+    assert.equal(headingCount(REVIEW), "2");
+    assert.ok(globalThis.labels.get(REVIEW).startsWith(`${HEADING.review}, 2`));
+    assert.ok(globalThis.logs.get(REVIEW).some(([k, v]) => k === "role" && v === "button"));
+    assert.ok(globalThis.logs.has(`${away(31)}-away`) && !globalThis.logs.has(`${CARD}-away`));
+    assert.ok(globalThis.labels.get(away(31)).startsWith(REASON.asked) && globalThis.labels.get(CARD).startsWith(REASON.asked));
+  };
+  placed();
+  shownLayout = tree(RAIL);
+  draw(view);
+  const tiles = railTiles();
+  assert.equal(tiles[0], RAIL_AGENT("p1"));
+  assert.deepEqual(new Set(tiles.slice(1, 3)), new Set(["rail-pr-space:s2", `rail-pr-${away(31).slice(5)}`]));
+  assert.deepEqual(tiles.slice(3), [RAIL_AGENT("p3"), "rail-away-gap", `rail-pr-${away(8).slice(5)}`]);
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  placed();
+});
+
+test("To review shows only while it holds a card, and a failed search keeps its cards until a good search no longer asks Mike, when the card with a pane moves to Idle", async () => {
+  reviewFixture();
+  found.review = [node(412)];
+  const { view, tick } = await reviewMounted();
+  assert.equal(sectionOf(CARD), REVIEW);
+  const recover = failSearch(searchFailures[0][1]);
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  assert.equal(sectionOf(CARD), REVIEW);
+  recover();
+  found.review = [];
+  Date.now = () => NOW + EVERY + SOON;
+  await tick();
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.ok(!globalThis.ids.includes(REVIEW));
+});
+
+test("To review folds by click and keeps its fold across a restart, folds saved before it existed stay as they were, it is one keyboard stop, and folding it moves its agents to the end of the published agent order", async () => {
+  reviewFixture();
+  store.set("glass-sidebar.folded", ["idle", "away"]);
+  const { view, focus } = await reviewMounted();
+  assert.ok(globalThis.ids.includes(CARD) && globalThis.ids.includes(away(31)));
+  assert.ok(!globalThis.ids.includes(AGENT("p3")) && !globalThis.ids.includes(away(8)));
+  store.set("glass-sidebar.folded", []);
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p5", "a-p7", "a-p3"]);
+  focus.focus();
+  draw(view);
+  const walked = [];
+  for (let i = 0; i < 30 && !globalThis.tracked.includes("section-idle"); i++) {
+    press(view, "down");
+    walked.push(globalThis.tracked[0]);
+  }
+  assert.equal(walked.filter((id) => id === REVIEW).length, 1);
+  assert.ok(walked.indexOf(REVIEW) < walked.indexOf(CARD) && walked.indexOf(REVIEW) < walked.indexOf(away(31)));
+  click(REVIEW);
+  draw(view);
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["review"]);
+  assert.ok(!globalThis.ids.includes(CARD) && !globalThis.ids.includes(away(31)));
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p5", "a-p7"]);
+  const again = await mount();
+  draw(again.view);
+  assert.ok(globalThis.ids.includes(REVIEW) && !globalThis.ids.includes(CARD));
+  assert.equal(headingCount(REVIEW), "2");
+  click(REVIEW);
+  draw(again.view);
+  assert.deepEqual(store.get("glass-sidebar.folded"), []);
+  assert.ok(globalThis.ids.includes(CARD) && globalThis.ids.includes(away(31)));
+});
+
+test("the filter chips and the project filter show To review's cards as they show every section's, and To review's heading counts only what they let through", async () => {
+  reviewFixture();
+  const { view } = await reviewMounted();
+  click("filter-mine");
+  draw(view);
+  assert.ok(!globalThis.ids.includes(REVIEW) && !globalThis.ids.includes(CARD) && !globalThis.ids.includes(away(31)));
+  assert.ok(globalThis.ids.includes(AGENT("p3")) && globalThis.ids.includes(away(8)));
+  click("filter-review");
+  draw(view);
+  assert.equal(sectionOf(CARD), REVIEW);
+  assert.equal(sectionOf(away(31)), REVIEW);
+  assert.ok(!globalThis.ids.includes(AGENT("p3")) && !globalThis.ids.includes(away(8)));
+  click("filter-all");
+  store.set("glass-sidebar.project", "web");
+  draw(view);
+  assert.equal(sectionOf(away(31)), REVIEW);
+  assert.ok(!globalThis.ids.includes(CARD));
+  assert.equal(headingCount(REVIEW), "1");
+  store.set("glass-sidebar.project", "nothing-here");
+  draw(view);
+  assert.ok(!globalThis.ids.includes(REVIEW));
+});
+
+test("the line that loads more review requests stays reachable when every loaded request sits under To review and On GitHub only is empty", async () => {
+  globalThis.viewport = TALL;
+  reviewFixture();
+  found.mine = [];
+  found.total = { review: 9 };
+  await reviewMounted();
+  assert.ok(!globalThis.ids.includes("away"));
+  assert.equal(sectionOf(away(31)), REVIEW);
+  assert.ok(globalThis.ids.includes("feed-more-review"));
+  assert.match(textsIn(globalThis.logs.get("feed-more-review")).join(" "), /\b9\b/);
+  click("feed-more-review");
+  assert.deepEqual(store.get(MORE), { review: "loading" });
+});
+
+test("a review request whose branch is a local branch, or is checked out in a worktree, of a clone with no pane shows once under To review", async () => {
+  found.review = [asked(7, { headRefName: "fix/parser" })];
+  await withLocal({ locals: { "fix/parser": LOCAL } }, []);
+  assert.equal(sectionOf(away(7)), REVIEW);
+  assert.equal(branchCards(away(7)), 1);
+  assert.ok(!globalThis.ids.includes("away") && !globalThis.ids.includes("section-idle"));
+  await withLocal({ trees: { [WEB]: [[WEB, "main"], [OLD_TREE, "fix/parser"]] }, locals: { "fix/parser": LOCAL } }, []);
+  assert.equal(sectionOf(away(7)), REVIEW);
+  assert.equal(branchCards(away(7)), 1);
 });

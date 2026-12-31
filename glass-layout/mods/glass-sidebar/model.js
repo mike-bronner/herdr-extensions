@@ -3,7 +3,7 @@ import { headKey, ignoredIn, mergeChecks, repoOf, sortedChecks, unsettled } from
 import { pullBranch } from "./repos.js";
 
 export const INBOX = ["blocked", "working", "done"];
-export const SECTIONS = ["blocked", "done", "working", "idle", "waiting", "handoff"];
+export const SECTIONS = ["blocked", "done", "working", "review", "idle", "waiting", "handoff"];
 export const OPEN = "glass-sidebar.open";
 export const FILTER = "glass-sidebar.filter";
 export const PROJECT = "glass-sidebar.project";
@@ -183,7 +183,7 @@ export const setFilter = filter => setShared(FILTER, filter);
 
 export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kinds.includes(filter) || card.reason === "needs");
 
-const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.url && !card.local ? "away" : card.status === "idle" && card.waiting ? "waiting" : card.status;
+const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.status === "idle" && !card.kinds.includes("mine") ? "review" : card.url && !card.local ? "away" : card.status === "idle" && card.waiting ? "waiting" : card.status;
 
 export const projectOf = (saved = shared(PROJECT)) => typeof saved === "string" && saved ? saved : null;
 
