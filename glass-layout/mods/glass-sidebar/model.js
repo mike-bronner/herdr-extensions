@@ -258,15 +258,25 @@ export function spaceColors(spaces) {
 
 export const REMEMBERED = 2000;
 
+const KEPT = Symbol(), MINUS_ZERO = Symbol();
+
 export function remembered(make, most = REMEMBERED) {
-  const seen = new Map();
+  let seen = new Map(), size = 0;
   return (...args) => {
-    const key = args.join("\0");
-    if (!seen.has(key)) {
-      if (seen.size >= most) seen.clear();
-      seen.set(key, make(...args));
+    const keys = [args.length, ...args.map(arg => Object.is(arg, -0) ? MINUS_ZERO : arg)];
+    let node = seen;
+    for (const key of keys) node = node?.get(key);
+    if (node?.has(KEPT)) return node.get(KEPT);
+    if (size >= most) [seen, size] = [new Map(), 0];
+    const value = make(...args);
+    node = seen;
+    for (const key of keys) {
+      if (!node.has(key)) node.set(key, new Map());
+      node = node.get(key);
     }
-    return seen.get(key);
+    node.set(KEPT, value);
+    size++;
+    return value;
   };
 }
 

@@ -9149,6 +9149,33 @@ test("remembered makes a value once for each set of arguments, makes it anew for
   assert.equal(one(0), REMEMBERED + 2);
 });
 
+test("remembered never gives one argument list the result it kept for another", () => {
+  const kind = remembered(arg => typeof arg);
+  kind(null);
+  assert.equal(kind(undefined), "undefined");
+  const asked = remembered((...args) => ({ args }));
+  const object = { a: 1 }, other = { a: 1 };
+  const lists = [[null], [undefined], [""], [], [1], ["1"], ["a\0b"], ["a", "b"], [object], [other], [0], [-0], [NaN], ["a", undefined], ["a"]];
+  const first = lists.map(args => asked(...args));
+  assert.equal(new Set(first).size, lists.length);
+  first.forEach(({ args }, i) => assert.ok(args.length === lists[i].length && args.every((arg, j) => Object.is(arg, lists[i][j])), String(i)));
+  lists.forEach((args, i) => assert.equal(asked(...args), first[i], String(i)));
+  assert.equal(asked(NaN), first[12]);
+});
+
+test("remembered still starts over once it holds its most results", () => {
+  let made = 0;
+  const one = remembered(() => ++made, 2);
+  one(null);
+  one(undefined);
+  assert.equal(one(null), 1);
+  one("");
+  assert.equal(made, 3);
+  assert.equal(one(null), 4);
+  assert.equal(one(""), 3);
+  assert.equal(one(undefined), 5);
+});
+
 test("a mark's ink and a face's initials follow the colour and the name they are asked for, whatever was asked before", () => {
   assert.equal(markInk("#ffffff"), "#000000");
   assert.equal(markInk("#000000"), "#ffffff");
@@ -9164,6 +9191,7 @@ test("plain gives the same text whether or not the text needs any cleaning or cu
     ["fix the login bug", 80, "fix the login bug"], ["abc", 3, "abc"], ["abcd", 3, "ab\u2026"], ["ab", 1, "\u2026"], ["a  b", 80, "a b"], [" a", 80, "a"], ["a ", 80, "a"],
     ["a\tb", 80, "a b"], ["a\u00a0b", 80, "a b"], ["a\u200db", 80, "ab"], ["a\u0007b", 80, "a b"], ["\u2728 x", 3, "\u2728 x"], ["\u{1F600}\u{1F600}", 2, "\u{1F600}\u{1F600}"],
     ["\u{1F600}\u{1F600}\u{1F600}", 2, "\u{1F600}\u2026"], ["ab cd", 4, "ab\u2026"], [42, 10, "42"], [null, 10, ""], [undefined, 10, ""], ["abc", undefined, "abc"], ["abc", Infinity, "abc"],
+    ["a\u2028b", 80, "a b"], ["a\u202eb", 80, "ab"], ["a\ufeffb", 80, "ab"], ["\ufeff", 80, ""], ["a\ud800b", 80, "a\ud800b"], ["\udc00", 80, "\udc00"],
   ]) assert.equal(plain(text, max), want, JSON.stringify([text, max]));
 });
 
