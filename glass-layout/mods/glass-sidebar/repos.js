@@ -135,6 +135,76 @@ export class Checkouts {
   }
 }
 
+export const BRANCHES = "glass-sidebar.branches";
+export const READ = 10000;
+
+export function readBranches(heads, config, remote) {
+  const links = readLinks(config, remoteRepos(remote));
+  const names = heads.split("\n").filter(line => line.startsWith("refs/heads/")).map(line => line.slice(11));
+  return { remotes: remotesOf(remote), branches: names.map(name => links.has(name) ? [name, links.get(name).repo, links.get(name).branch] : [name]) };
+}
+
+const text = value => typeof value === "string";
+const cleanBranch = b => Array.isArray(b) && text(b[0]) && Boolean(b[0]) && (b.length === 1 || (b.length === 3 && [b[1], b[2]].every(v => v === null || text(v))));
+const cleanRead = r => Boolean(r) && Array.isArray(r.remotes) && r.remotes.every(text) && Array.isArray(r.branches) && r.branches.every(cleanBranch);
+
+const branchesOf = saved => saved && typeof saved === "object" && !Array.isArray(saved)
+  ? Object.fromEntries(Object.entries(saved).filter(([path, r]) => path.startsWith("/") && cleanRead(r)).map(([path, r]) => [path, { remotes: [...r.remotes], branches: r.branches.map(b => [...b]) }])) : {};
+
+export const localBranches = saved => new Map(Object.entries(branchesOf(saved)).map(([path, r]) => [path, {
+  remotes: new Set(r.remotes),
+  names: new Set(r.branches.map(([name]) => name)),
+  free: new Set(r.branches.filter(b => b.length === 1).map(([name]) => name)),
+  tracks: new Set(r.branches.filter(b => b.length === 3).map(([, repo, branch]) => JSON.stringify([repo, branch]))),
+}]));
+
+export function branchHere(pr, repo, clones, held) {
+  const base = typeof repo === "string" ? repo.toLowerCase() : null, head = typeof pr?.head === "string" ? pr.head.toLowerCase() : null;
+  if (!pr?.branch || !base || (pr.fork && !head)) return false;
+  return (clones ?? []).some(({ path }) => {
+    const r = held.get(path);
+    if (!r) return false;
+    if (!pr.fork) return r.remotes.has(base) && r.names.has(pr.branch);
+    return (r.remotes.has(base) || r.remotes.has(head)) && ((r.free.has(pr.branch) && r.remotes.has(head)) || r.tracks.has(JSON.stringify([head, pr.branch])));
+  });
+}
+
+export class Branches {
+  constructor(saved) {
+    this.known = new Map();
+    this.pending = new Map();
+    this.found = branchesOf(saved);
+  }
+
+  take(clones, now) {
+    return due(clones, this.known, this.pending, seen => !seen || now - seen.at >= RETRY);
+  }
+
+  async look({ cwd, key }) {
+    let read = null;
+    try {
+      const git = args => exec("git", args, { cwd, on: null, timeout: READ });
+      const [heads, config, remote] = await Promise.all([git(["for-each-ref", "--format=%(refname)", "refs/heads/"]), git(["config", "-z", "--get-regexp", LINKS]), git(["remote", "-v"])]);
+      if (heads.code === 0 && remote.code === 0 && (config.code === 0 || config.code === 1)) read = readBranches(heads.stdout, config.code === 0 ? config.stdout : "", remote.stdout);
+    } catch {}
+    this.known.set(key, { at: Date.now() });
+    this.pending.delete(key);
+    if (!read || JSON.stringify(read) === JSON.stringify(this.found[key])) return false;
+    this.found = { ...this.found, [key]: read };
+    return true;
+  }
+
+  keep(paths) {
+    if (Object.keys(this.found).every(path => paths.has(path))) return false;
+    this.found = Object.fromEntries(Object.entries(this.found).filter(([path]) => paths.has(path)));
+    return true;
+  }
+
+  shown() {
+    return this.found;
+  }
+}
+
 export class Worktrees {
   constructor() {
     this.known = new Map();

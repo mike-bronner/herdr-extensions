@@ -71,7 +71,7 @@ const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, OPEN_TIP, REASON, STATUS, checksTip, prTip, stackTip, threadsTip, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords, stacked: stackedPull, stackWords, issueBadge, issueLabel, issueTip, prPill, pillWidth, issueWidth } = await import("../mods/glass-sidebar/look.js");
-const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
+const { BRANCHES, Branches, Checkouts, LINKS, READ, RETRY, WAIT, branchHere, localBranches, pullBranch, readBranches, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, Details, EVERY, LAST, Pulls, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, Search, addressedBy, detailOf, detailsQuery, headKey, loginKey, mergeChecks, pullOf, readDetails, readPage, readPull, readSearch, searchOf, shownChecks, keptConflicts, withConflicts, withFacts, BOARDS, COLORS, ISSUE_STATES, SCOPE_WAIT, withIssue, HOLD, holding } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
@@ -99,6 +99,7 @@ const porcelain = (hit) => Object.values(repos).filter((r) => r.common === hit.c
 const gitAnswer = (args, hit) => {
   if (!hit) return NOT_GIT;
   if (args[0] === "worktree") return { code: 0, stdout: porcelain(hit), stderr: "" };
+  if (args[0] === "for-each-ref" && hit.branches) return { code: 0, stdout: hit.branches.map((name) => `refs/heads/${name}\n`).join(""), stderr: "" };
   if (args[0] === "symbolic-ref") return hit.head ? { code: 0, stdout: `${hit.head}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
   if (args[0] === "remote") return { code: 0, stdout: remoteRead(args, hit.remotes ?? ""), stderr: "" };
   if (args[0] === "config") return hit.links ? { code: 0, stdout: linksRead(args, hit.links), stderr: "" } : { code: 1, stdout: "", stderr: "" };
@@ -6821,7 +6822,7 @@ const WRITES = (remote = "origin") => [["config", "--replace-all", "branch.fix/p
 const fixParser = (extra = {}) => mine(7, { headRefName: "fix/parser", ...extra });
 
 function gitDouble(state = {}) {
-  const calls = [], real = globalThis.host.exec;
+  const calls = [], reads = [], real = globalThis.host.exec;
   const s = { trees: { [WEB]: [[WEB, "main"]] }, remotes: { [WEB]: WEB_REMOTE }, remote: "b".repeat(40), local: null, older: [], config: {}, mapped: true, exists: false, ...state };
   const porcelain = (list) => list.map(([path, branch]) => `worktree ${path}\0HEAD 0123\0${branch ? `branch refs/heads/${branch}` : "detached"}\0\0`).join("");
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
@@ -6831,7 +6832,7 @@ function gitDouble(state = {}) {
     const mine_ = !looking && (command === "test" || command === "pwd" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch", "for-each-ref"].includes(verb))
       || (verb === "rev-parse" && args.includes("--verify")) || (verb === "worktree" && args[1] === "add") || Object.hasOwn(s.trees, options?.cwd) || Object.hasOwn(s.tops ?? {}, options?.cwd);
     if (!mine_) return real(command, args, options);
-    calls.push([command, args, options?.cwd, options?.timeout]);
+    (options?.timeout === READ ? reads : calls).push([command, args, options?.cwd, options?.timeout]);
     if (s.crash?.(command, args, options)) throw new Error("spawn git ENOENT");
     if (s.hold?.(command, args)) return new Promise((resolve) => { s.release = () => resolve(ok()); });
     const failed = s.fail?.(command, args);
@@ -6875,7 +6876,7 @@ function gitDouble(state = {}) {
     if (verb === "branch" && s.locals) s.locals[args.at(-2)] = args.at(-1);
     return ok();
   };
-  return { calls, state: s, verbs: () => calls.map(([command, args]) => command === "test" ? "test" : args[0] === "worktree" ? `worktree ${args[1]}` : args[0]) };
+  return { calls, reads, state: s, verbs: () => calls.map(([command, args]) => command === "test" ? "test" : args[0] === "worktree" ? `worktree ${args[1]}` : args[0]) };
 }
 
 async function withClone(prs_ = [fixParser()], remote = WEB_REMOTE, scan = null) {
@@ -15067,4 +15068,215 @@ test("a restart in the middle of a hold keeps when the change was first seen, al
   Date.now = () => NOW + EVERY + SOON;
   await restarted.look(head);
   assert.deepEqual([restarted.shown()[FEATURE_PR].seen, restarted.shown()[FEATURE_PR].heldConflicts], [NOW + EVERY, false]);
+});
+
+const OLD_TREE = "/Users/m/wt/web/fix-parser-old";
+const branchCards = (id) => globalThis.ids.filter((x) => x === id).length;
+const railOf = (id) => `rail-pr-${id.slice(5)}`;
+async function withLocal(state, prs_ = [fixParser()], remote = WEB_REMOTE) {
+  const git = gitDouble({ locals: {}, ...state });
+  const mounted = await withClone(prs_, remote);
+  await mounted.tick();
+  draw(mounted.view);
+  return { git, ...mounted };
+}
+
+test("the branch read lists the local branches, what each tracks and the remotes, and tells a branch that tracks nothing from one that tracks a remote's branch and one whose tracking git holds twice", () => {
+  const remote = "origin\tgit@github.com:Acme/Web.git (fetch)\norigin\tgit@github.com:Acme/Web.git (push)\nfork\tgit@github.com:octo/web.git (fetch)\n";
+  const config = linksText({ ...TRACK("fix/parser", "fork"), "branch.twice.remote": "origin", "branch.twice.merge": "refs/heads/a" }) + linksText({ "branch.twice.merge": "refs/heads/b", ...TRACK("gone", "fork") });
+  assert.deepEqual(readBranches("refs/heads/main\nrefs/heads/fix/parser\nrefs/heads/twice\n", config, remote), {
+    remotes: ["acme/web", "octo/web"],
+    branches: [["main"], ["fix/parser", "octo/web", "fix/parser"], ["twice", null, null]],
+  });
+  assert.deepEqual(readBranches("", "", ""), { remotes: [], branches: [] });
+});
+
+test("a saved branch read that is not an object, a clone that is not an absolute path, and a read of the wrong shape are left out", () => {
+  for (const bad of [null, undefined, [], "x", 3]) assert.deepEqual(localBranches(bad), new Map());
+  const good = { remotes: ["acme/web"], branches: [["main"], ["fix", "acme/web", "fix"], ["odd", null, null]] };
+  const held = localBranches({ "/h/web": good, "h/rel": good, "/h/a": { remotes: "acme/web", branches: [] }, "/h/b": { remotes: [], branches: [[""]] }, "/h/c": { remotes: [], branches: [["x", "y"]] }, "/h/d": { remotes: [], branches: [["x", 1, null]] }, "/h/e": null, "/h/f": { remotes: [1], branches: [] } });
+  assert.deepEqual([...held.keys()], ["/h/web"]);
+  assert.deepEqual([...held.get("/h/web").names], ["main", "fix", "odd"]);
+  assert.deepEqual([...held.get("/h/web").free], ["main"]);
+});
+
+test("a pull request is held on this computer when a clone that was read has its branch: the repo's own by name beside a remote for the repo, a fork's by the rules of a fork's checkout, and never through a clone not read yet or a name a fork's branch only shares", () => {
+  const held = localBranches({
+    "/h/web": { remotes: ["acme/web"], branches: [["fix/parser"], ["mine", "octo/web", "fork-fix"], ["named", "acme/web", "fix/other"]] },
+    "/h/both": { remotes: ["acme/web", "octo/web"], branches: [["fork-fix"]] },
+    "/h/origin": { remotes: ["acme/web", "octo/web"], branches: [["fork-fix", "acme/web", "fork-fix"]] },
+    "/h/blog": { remotes: ["acme/blog"], branches: [["fix/parser"]] },
+  });
+  const at = (...paths) => paths.map((path) => ({ path, name: "web" }));
+  const own = { branch: "fix/parser", fork: false };
+  assert.equal(branchHere(own, "Acme/Web", at("/h/web"), held), true);
+  assert.equal(branchHere(own, "acme/web", at("/h/unread", "/h/web"), held), true);
+  assert.equal(branchHere(own, "acme/web", at("/h/blog"), held), false);
+  assert.equal(branchHere(own, "acme/web", at("/h/unread"), held), false);
+  assert.equal(branchHere(own, "acme/web", [], held), false);
+  assert.equal(branchHere({ ...own, branch: "gone" }, "acme/web", at("/h/web"), held), false);
+  assert.equal(branchHere({ ...own, branch: null }, "acme/web", at("/h/web"), held), false);
+  const fork = (branch, head = "octo/Web") => ({ branch, fork: true, head });
+  assert.equal(branchHere(fork("fork-fix"), "acme/web", at("/h/web"), held), true);
+  assert.equal(branchHere(fork("fork-fix"), "acme/web", at("/h/both"), held), true);
+  assert.equal(branchHere(fork("fork-fix"), "acme/web", at("/h/origin"), held), false);
+  assert.equal(branchHere(fork("fix/parser"), "acme/web", at("/h/web"), held), false);
+  assert.equal(branchHere(fork("fork-fix", "sam/web"), "acme/web", at("/h/web", "/h/both"), held), false);
+  assert.equal(branchHere(fork("fork-fix", null), "acme/web", at("/h/both"), held), false);
+});
+
+test("a pull request whose branch is a local branch with no checkout, in a clone with no pane, leaves On GitHub only for Idle once git lists the branch, in the list, the rail, the hover overlay and the counts, and a click still opens it in a worktree", async () => {
+  const git = gitDouble({ locals: { "fix/parser": LOCAL } });
+  const list = await withClone();
+  assert.equal(sectionOf(away(7)), "away");
+  assert.deepEqual(git.reads, []);
+  const chips = FILTERS.map((name) => globalThis.labels.get(`filter-${name}`));
+  await list.tick();
+  draw(list.view);
+  assert.equal(sectionOf(away(7)), "section-idle");
+  assert.equal(headingCount("section-idle"), "1");
+  assert.ok(!globalThis.ids.includes("away"));
+  assert.ok(promisesWorktree(away(7)));
+  assert.equal(branchCards(away(7)), 1);
+  assert.deepEqual(FILTERS.map((name) => globalThis.labels.get(`filter-${name}`)), chips);
+  shownLayout = tree(RAIL);
+  draw(list.view);
+  assert.deepEqual(railTiles().filter((id) => id.startsWith("rail-pr-[")), [railOf(away(7))]);
+  assert.ok(!railTiles().includes("rail-away-gap"));
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  assert.equal(sectionOf(away(7)), "section-idle");
+  assert.ok(!globalThis.ids.includes("away"));
+  shownProps = { part: "list" };
+  shownLayout = tree();
+  draw(list.view);
+  click(away(7));
+  await settle();
+  assert.ok(git.verbs().includes("worktree add") && !git.verbs().includes("branch"));
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+});
+
+test("a pull request checked out in a worktree of a clone with no pane shows once under Idle, and a click opens that worktree and makes nothing", async () => {
+  const { git, view } = await withLocal({ trees: { [WEB]: [[WEB, "main"], [OLD_TREE, "fix/parser"]] }, locals: { "fix/parser": LOCAL } });
+  assert.equal(sectionOf(away(7)), "section-idle");
+  assert.equal(branchCards(away(7)), 1);
+  draw(view);
+  click(away(7));
+  await settle();
+  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list"]);
+  assert.deepEqual(commands, [["space.new", { folder: OLD_TREE, machine: "" }]]);
+});
+
+test("a pull request with no local branch, and a fork's whose name only a local branch shares, stay on GitHub only, while a fork's branch that tracks the fork or beside a remote for it moves to Idle", async () => {
+  await withLocal({ locals: { main: LOCAL } });
+  assert.equal(sectionOf(away(7)), "away");
+  await withLocal({ locals: { "fix/parser": LOCAL } }, [forkPull()]);
+  assert.equal(sectionOf(away(7)), "away");
+  await withLocal({ locals: { "fix/parser": LOCAL }, config: TRACK("fix/parser", "origin") }, [forkPull()], FORK_REMOTE);
+  assert.equal(sectionOf(away(7)), "away");
+  await withLocal({ locals: { "fix/parser": LOCAL }, remotes: { [WEB]: FORK_REMOTE } }, [forkPull()], FORK_REMOTE);
+  assert.equal(sectionOf(away(7)), "section-idle");
+  await withLocal({ locals: { "octo/fix/parser": LOCAL }, config: TRACK("octo/fix/parser") }, [forkPull()]);
+  assert.equal(sectionOf(away(7)), "section-idle");
+});
+
+test("a pull request with a local branch goes where a checked-out one with no pane goes: Handed off when Mike handed it off, Waiting on others when it only waits for others", async () => {
+  waitingFixture();
+  const git = gitDouble({ locals: { feature: LOCAL } });
+  cloneList = scanned([WEB, `${WEB}/.git`, WEB_REMOTE]);
+  const { view } = await waitingMounted();
+  draw(view);
+  assert.equal(sectionOf(away(7)), HANDOFF);
+  assert.equal(sectionOf(away(8)), WAITING);
+  assert.ok(!globalThis.ids.includes("away"));
+  assert.ok(git.reads.length > 0);
+});
+
+test("a branch made or deleted later moves its card at the next read, a minute after the last, while a failed read and a read still running move no card, and a restart keeps the card where the last read put it", async () => {
+  const { git, view, tick } = await withLocal({});
+  const reads = () => git.reads.filter(([, args]) => args[0] === "for-each-ref").length;
+  assert.equal(sectionOf(away(7)), "away");
+  assert.equal(reads(), 1);
+  git.state.locals["fix/parser"] = LOCAL;
+  Date.now = () => NOW + RETRY - 1;
+  await tick();
+  draw(view);
+  assert.equal(reads(), 1);
+  assert.equal(sectionOf(away(7)), "away");
+  Date.now = () => NOW + RETRY;
+  await tick();
+  draw(view);
+  assert.equal(reads(), 2);
+  assert.equal(sectionOf(away(7)), "section-idle");
+  delete git.state.locals["fix/parser"];
+  git.state.fail = (_command, args) => args[0] === "for-each-ref" ? "fatal: unable to read refs" : null;
+  Date.now = () => NOW + 2 * RETRY;
+  await tick();
+  draw(view);
+  assert.equal(reads(), 3);
+  assert.equal(sectionOf(away(7)), "section-idle");
+  git.state.fail = null;
+  git.state.hold = (_command, args) => args[0] === "for-each-ref";
+  Date.now = () => NOW + 3 * RETRY;
+  await tick();
+  draw(view);
+  assert.equal(reads(), 4);
+  assert.equal(sectionOf(away(7)), "section-idle");
+  Date.now = () => NOW + 4 * RETRY;
+  await tick();
+  assert.equal(reads(), 4);
+  git.state.hold = null;
+  git.state.release();
+  await settle();
+  draw(view);
+  assert.equal(sectionOf(away(7)), "away");
+  git.state.locals["fix/parser"] = LOCAL;
+  Date.now = () => NOW + 5 * RETRY;
+  await tick();
+  draw(view);
+  assert.equal(reads(), 5);
+  assert.equal(sectionOf(away(7)), "section-idle");
+  git.state.hold = () => true;
+  const restarted = await mount();
+  draw(restarted.view);
+  assert.equal(sectionOf(away(7)), "section-idle");
+});
+
+test("git is read only in the clones of pull requests on GitHub only, on this computer, with the branch read's time limit, three read-only commands per clone, and a saved read of a clone no scan lists any more is dropped", async () => {
+  const BLOG = "/Users/m/Developer/blog", BLOG_REMOTE = "origin\tgit@github.com:Acme/Blog.git (fetch)\n";
+  store.set(BRANCHES, { "/Users/m/gone": { remotes: ["acme/web"], branches: [["fix/parser"]] } });
+  gitDouble({ locals: { "fix/parser": LOCAL }, trees: { [WEB]: [[WEB, "main"]], [BLOG]: [[BLOG, "main"]] }, remotes: { [WEB]: WEB_REMOTE, [BLOG]: BLOG_REMOTE } });
+  const seen = [], real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (options?.timeout === READ) seen.push([command, args.join(" "), options.cwd, options.on]);
+    return real(command, args, options);
+  };
+  const list = await withClone([fixParser()], WEB_REMOTE, scanned([WEB, `${WEB}/.git`, WEB_REMOTE], [BLOG, `${BLOG}/.git`, BLOG_REMOTE]));
+  await list.tick();
+  assert.deepEqual(seen, [
+    ["git", "for-each-ref --format=%(refname) refs/heads/", WEB, null],
+    ["git", `config -z --get-regexp ${LINKS}`, WEB, null],
+    ["git", "remote -v", WEB, null],
+  ]);
+  assert.deepEqual(Object.keys(store.get(BRANCHES)), [WEB]);
+  assert.deepEqual(store.get(BRANCHES)[WEB], { remotes: ["acme/web"], branches: [["fix/parser"]] });
+  seen.length = 0;
+  const top = await mount("top");
+  await top.tick();
+  assert.deepEqual(seen, []);
+});
+
+test("a pull request whose branch is a local branch with no checkout, in a repo with an open pane, leaves On GitHub only for Idle once git lists the branch there", async () => {
+  withFix();
+  delete repos["/wt/shop/fix"];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const shop = `card-${JSON.stringify(["https://github.com/acme/shop/pull/31"])}`;
+  assert.equal(sectionOf(shop), "away");
+  repos["/r/shop"].branches = ["main", "feature", "fix"];
+  await tick();
+  draw(view);
+  assert.equal(sectionOf(shop), "section-idle");
+  assert.ok(promisesWorktree(shop));
 });

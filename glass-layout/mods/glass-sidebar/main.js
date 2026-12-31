@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-bas
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, STATUS_TIP, WORKTREE, assignedWords, checksTip, conflictsTip, issueBadge, issueCard, facesFit, issueWidth, MARK_WIDTH, pillWidth, prTip, stackTip, threadsTip, tipped, upper, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, CONFLICTS, checksWords, countPill, diffWords, faceLabel, pullMark, stackWords, stacked, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
-import { Checkouts, Worktrees, places } from "./repos.js";
+import { BRANCHES, Branches, Checkouts, Worktrees, branchHere, localBranches, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, heldConflicts, holding, holdsAt, moreOf, pullOf, searchOf, shownChecks, withConflicts, withFacts, withIssue } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
@@ -162,10 +162,11 @@ export default class GlassSidebar extends View {
     this.avatars = new Avatars(shared(AVATARS));
     this.clones = new Clones(shared(CLONES));
     this.merges = new Merges(shared(MERGES));
+    this.branches = new Branches(shared(BRANCHES));
     this.working = new Set();
     this.choice = 0;
     this.answered = false;
-    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf), merges: new Kept(mergesOf), picked: new Kept(saved => ({ ready: Array.isArray(saved), all: listed(saved, home()) })) };
+    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf), merges: new Kept(mergesOf), held: new Kept(localBranches), picked: new Kept(saved => ({ ready: Array.isArray(saved), all: listed(saved, home()) })) };
     this.matches = new Matches();
     this.dressed = 0;
     this.gathered = 0;
@@ -317,12 +318,18 @@ export default class GlassSidebar extends View {
       if (JSON.stringify(shown) !== JSON.stringify(shared(MERGES) ?? {})) save(MERGES, shown);
     };
     const known = new Set([...this.pulls.last.values(), ...Object.values(this.pulls.shown()), ...this.search.shown().mine, ...this.search.shown().review].map(pr => pr?.url));
-    const jobs = this.merges.due(this.data().data.feed.map(card => ({ pr: card.pr, clones: mergeClones(card) })), Date.now());
+    const feed = this.data().data.feed, jobs = this.merges.due(feed.map(card => ({ pr: card.pr, clones: mergeClones(card) })), Date.now());
     if (this.search.shown().me) this.merges.keep(known);
     shareMerges();
     for (const job of jobs) cx.spawn(async () => {
       await this.merges.look(job);
       shareMerges();
+    });
+    const shareBranches = () => save(BRANCHES, this.branches.shown()), reads = new Map();
+    for (const card of feed) if (card.url) for (const { path } of card.clones ?? []) reads.set(path, { key: path, machine: null, cwd: path });
+    if (this.branches.keep(new Set([...reads.keys(), ...this.kept.clones.of(stampOf(CLONES), () => shared(CLONES)).map(c => c.path)]))) shareBranches();
+    for (const clone of this.branches.take(reads, Date.now())) cx.spawn(async () => {
+      if (await this.branches.look(clone)) shareBranches();
     });
   }
 
@@ -1016,7 +1023,7 @@ export default class GlassSidebar extends View {
     const all = spaces(), ps = livePanes();
     const { colors, changed } = spaceColors(all);
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
-    const { prOf, away, clones, merges, stamps } = this.saved(), live = machines(), crew = agents(), ignoring = ignoresIn(layout());
+    const { prOf, away, clones, merges, branches, stamps } = this.saved(), live = machines(), crew = agents(), ignoring = ignoresIn(layout());
     const sig = JSON.stringify([all, ps, crew, live, this.git.version, this.trees.version, stamps, ignoring]);
     if (this.feedFor?.sig !== sig) {
       const where = places(all, ps);
@@ -1025,6 +1032,7 @@ export default class GlassSidebar extends View {
       const local = localOf(data.checkouts), opening = openingOf();
       for (const card of data.feed) {
         if (card.url) card.clones = this.matches.of(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);
+        if (card.url) card.local = branchHere(card.pr, card.repo, card.clones, branches);
         card.opening = holds(card, opening) && !asking(opening[card.pr.url]);
         card.merge = mergeFor(merges, card.pr);
       }
@@ -1081,7 +1089,7 @@ export default class GlassSidebar extends View {
       if (!by.has(key)) by.set(key, this.dress(withConflicts(pullOf(pulls.raw, repo, branch), [...search.mine, ...search.review]), looks, true, now));
       return by.get(key);
     };
-    return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(at(CLONES), () => shared(CLONES)), merges: this.kept.merges.of(at(MERGES), () => shared(MERGES)), stamps: [...[AVATARS, DETAILS, PULLS, SEARCH, CLONES, OPENING, MERGES].map(at), held] };
+    return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(at(CLONES), () => shared(CLONES)), merges: this.kept.merges.of(at(MERGES), () => shared(MERGES)), branches: this.kept.held.of(at(BRANCHES), () => shared(BRANCHES)), stamps: [...[AVATARS, DETAILS, PULLS, SEARCH, CLONES, OPENING, MERGES, BRANCHES].map(at), held] };
   }
 
   dress(pr, { faces, details }, branch, now = Date.now()) {
