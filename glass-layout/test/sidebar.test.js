@@ -3022,7 +3022,7 @@ const feedFixture = () => {
 const faceOf = (id) => kids(globalThis.logs.get(id))[0];
 const colorOf = (log) => log.find(([k]) => k === "text_color")[1];
 
-const SECTIONED = ["needs", "review", "changes", "asked", "ready", "draft"];
+const SECTIONED = ["needs", "review", "changes", "ready", "draft", "asked"];
 
 test("the open sidebar lists pull request cards by the section of their most urgent pane, and in attention order inside a section, an agent needing you first, then changes requested, ready to merge, in review and drafts, each naming its reason in its spoken label", async () => {
   feedFixture();
@@ -3031,7 +3031,7 @@ test("the open sidebar lists pull request cards by the section of their most urg
   await tick();
   draw(view);
   assert.deepEqual(cardIds(), SECTIONED.map(cardOf));
-  assert.deepEqual(SECTIONED.map((b) => sectionOf(cardOf(b))), ["section-blocked", "section-done", "section-working", "section-review", "section-idle", "section-idle"]);
+  assert.deepEqual(SECTIONED.map((b) => sectionOf(cardOf(b))), ["section-blocked", "section-done", "section-working", "section-idle", "section-idle", "section-review"]);
   const ids = ATTENTION.map(cardOf);
   assert.deepEqual(REASONS, ATTENTION);
   assert.equal(new Set(Object.values(REASON)).size, ATTENTION.length);
@@ -3627,8 +3627,8 @@ test("open pull requests that ask for Mike's review show as to-review cards unde
   await tick();
   draw(view);
   const ids = cardIds();
-  assert.deepEqual(new Set(ids.slice(3, 5)), new Set([cardOf("asked"), away(31)]));
-  assert.deepEqual([...ids.slice(0, 3), ...ids.slice(5)], [...SECTIONED.filter((b) => b !== "asked").map(cardOf), away(9)]);
+  assert.deepEqual(new Set(ids.slice(5, 7)), new Set([cardOf("asked"), away(31)]));
+  assert.deepEqual([...ids.slice(0, 5), ...ids.slice(7)], [...SECTIONED.filter((b) => b !== "asked").map(cardOf), away(9)]);
   for (const id of [cardOf("asked"), away(31)]) assert.equal(sectionOf(id), "section-review", id);
   assert.equal(sectionOf(away(9)), "away");
   for (const id of [away(31), cardOf("asked")]) assert.ok(globalThis.labels.get(id).startsWith(REASON.asked), id);
@@ -15350,8 +15350,9 @@ test("a card that holds one of Mike's own pull requests beside a review request 
   assert.deepEqual([...mixed.kinds].sort(), ["mine", "review"]);
 });
 
-test("To review sits directly above Idle with its count and spoken label, in the list, the hover overlay and the rail, and holds a review request with a pane and one on GitHub only once each", async () => {
+test("To review sits right after Idle while Waiting on others holds no card, and directly above Handed off, with its count and spoken label, in the list, the hover overlay and the rail, and holds a review request with a pane and one on GitHub only once each", async () => {
   reviewFixture();
+  found.mine = [...found.mine, mine(9, { assignees: who("sam") })];
   const { view } = await reviewMounted();
   const placed = () => {
     for (const id of [CARD, away(31)]) {
@@ -15361,7 +15362,8 @@ test("To review sits directly above Idle with its count and spoken label, in the
     assert.equal(sectionOf(AGENT("p3")), "section-idle");
     assert.equal(sectionOf(away(8)), "away");
     const headings = headingsShown();
-    assert.deepEqual(headings.slice(headings.indexOf(REVIEW) - 1, headings.indexOf(REVIEW) + 2), ["section-blocked", REVIEW, "section-idle"]);
+    assert.deepEqual(headings.slice(headings.indexOf(REVIEW) - 1, headings.indexOf(REVIEW) + 2), ["section-idle", REVIEW, HANDOFF]);
+    assert.equal(sectionOf(away(9)), HANDOFF);
     assert.equal(headingCount(REVIEW), "2");
     assert.ok(globalThis.labels.get(REVIEW).startsWith(`${HEADING.review}, 2`));
     assert.ok(globalThis.logs.get(REVIEW).some(([k, v]) => k === "role" && v === "button"));
@@ -15372,12 +15374,52 @@ test("To review sits directly above Idle with its count and spoken label, in the
   shownLayout = tree(RAIL);
   draw(view);
   const tiles = railTiles();
-  assert.equal(tiles[0], RAIL_AGENT("p1"));
-  assert.deepEqual(new Set(tiles.slice(1, 3)), new Set(["rail-pr-space:s2", `rail-pr-${away(31).slice(5)}`]));
-  assert.deepEqual(tiles.slice(3), [RAIL_AGENT("p3"), "rail-away-gap", `rail-pr-${away(8).slice(5)}`]);
+  assert.deepEqual(tiles.slice(0, 2), [RAIL_AGENT("p1"), RAIL_AGENT("p3")]);
+  assert.deepEqual(new Set(tiles.slice(2, 4)), new Set(["rail-pr-space:s2", `rail-pr-${away(31).slice(5)}`]));
+  assert.deepEqual(tiles.slice(4), [`rail-pr-${away(9).slice(5)}`, "rail-away-gap", `rail-pr-${away(8).slice(5)}`]);
   const peek = await mount("peek", { overlay: "o1" });
   draw(peek.view);
   placed();
+});
+
+test("To review sits directly below Waiting on others and directly above Handed off in the list, the hover overlay and the rail, and Down walks it in that order", async () => {
+  waitingFixture();
+  found.review = [asked(31, { author: { login: "sam" } })];
+  const { view, focus } = await waitingMounted();
+  const placed = () => {
+    assert.equal(sectionOf(CARD), WAITING);
+    assert.equal(sectionOf(away(31)), REVIEW);
+    assert.equal(sectionOf(away(7)), HANDOFF);
+    const headings = headingsShown();
+    assert.deepEqual(headings.slice(headings.indexOf(WAITING), headings.indexOf(WAITING) + 3), [WAITING, REVIEW, HANDOFF]);
+  };
+  placed();
+  focus.focus();
+  draw(view);
+  const walked = [];
+  for (let i = 0; i < 30 && !globalThis.tracked.includes("away"); i++) {
+    press(view, "down");
+    walked.push(globalThis.tracked[0]);
+  }
+  const stops = [WAITING, CARD, REVIEW, away(31), HANDOFF, away(7)].map((id) => walked.indexOf(id));
+  assert.ok(stops.every((at, i) => at >= 0 && (i === 0 || at > stops[i - 1])), JSON.stringify(walked));
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.deepEqual(railTiles(), [RAIL_AGENT("p1"), RAIL_AGENT("p3"), "rail-pr-space:s2", `rail-pr-${away(31).slice(5)}`, `rail-pr-${away(7).slice(5)}`, "rail-away-gap", `rail-pr-${away(8).slice(5)}`]);
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  placed();
+});
+
+test("the sections run Needs you, Done, Working, Idle, Waiting on others, To review and Handed off, and To review keeps its place among them when Waiting on others, Handed off or both hold no card", () => {
+  const card = (n, extra = {}) => ({ key: `k${n}`, url: urlOf(n), pr: { number: n }, kinds: ["mine"], handed: false, local: true, status: "idle", rows: [], reason: "review", repos: [], ...extra });
+  const every = { blocked: card(1, { status: "blocked" }), done: card(2, { status: "done" }), working: card(3, { status: "working" }), idle: card(4), waiting: card(5, { waiting: true }), review: card(6, { kinds: ["review"] }), handoff: card(7, { handed: true }) };
+  const shown = (...empty) => arrange({ feed: Object.entries(every).filter(([s]) => !empty.includes(s)).map(([, c]) => c), agents: [] }, "all").sections.map((s) => s.status);
+  assert.deepEqual(shown(), ["blocked", "done", "working", "idle", "waiting", "review", "handoff"]);
+  assert.deepEqual(shown("waiting"), ["blocked", "done", "working", "idle", "review", "handoff"]);
+  assert.deepEqual(shown("handoff"), ["blocked", "done", "working", "idle", "waiting", "review"]);
+  assert.deepEqual(shown("waiting", "handoff"), ["blocked", "done", "working", "idle", "review"]);
+  assert.deepEqual(shown("idle", "waiting", "handoff"), ["blocked", "done", "working", "review"]);
 });
 
 test("To review shows only while it holds a card, and a failed search keeps its cards until a good search no longer asks Mike, when the card with a pane moves to Idle", async () => {
@@ -15407,19 +15449,23 @@ test("To review folds by click and keeps its fold across a restart, folds saved 
   assert.ok(!globalThis.ids.includes(AGENT("p3")) && !globalThis.ids.includes(away(8)));
   store.set("glass-sidebar.folded", []);
   draw(view);
-  assert.deepEqual(order.at(-1), ["a-p1", "a-p5", "a-p7", "a-p3"]);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p5", "a-p7"]);
   focus.focus();
   draw(view);
   const walked = [];
-  for (let i = 0; i < 30 && !globalThis.tracked.includes("section-idle"); i++) {
+  for (let i = 0; i < 30 && !globalThis.tracked.includes("away"); i++) {
     press(view, "down");
     walked.push(globalThis.tracked[0]);
   }
   assert.equal(walked.filter((id) => id === REVIEW).length, 1);
+  assert.ok(walked.indexOf("section-idle") < walked.indexOf(REVIEW));
   assert.ok(walked.indexOf(REVIEW) < walked.indexOf(CARD) && walked.indexOf(REVIEW) < walked.indexOf(away(31)));
+  store.set("glass-sidebar.folded", ["idle"]);
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p5", "a-p7", "a-p3"]);
   click(REVIEW);
   draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["review"]);
+  assert.deepEqual(new Set(store.get("glass-sidebar.folded")), new Set(["idle", "review"]));
   assert.ok(!globalThis.ids.includes(CARD) && !globalThis.ids.includes(away(31)));
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p5", "a-p7"]);
   const again = await mount();
@@ -15428,7 +15474,7 @@ test("To review folds by click and keeps its fold across a restart, folds saved 
   assert.equal(headingCount(REVIEW), "2");
   click(REVIEW);
   draw(again.view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["idle"]);
   assert.ok(globalThis.ids.includes(CARD) && globalThis.ids.includes(away(31)));
 });
 
@@ -15489,7 +15535,7 @@ test("the line that loads more review requests is the last row of To review and 
   const { view } = await reviewMounted();
   const at = (id) => globalThis.ids.indexOf(id);
   assert.equal(sectionOf("feed-more-review"), REVIEW);
-  assert.ok(at("feed-more-review") > at(CARD) && at("feed-more-review") > at(away(31)) && at("feed-more-review") < at("section-idle"));
+  assert.ok(at("feed-more-review") > at(CARD) && at("feed-more-review") > at(away(31)) && at("section-idle") < at(REVIEW) && at("feed-more-review") < at("away"));
   click("away");
   draw(view);
   assert.equal(sectionOf("feed-more-review"), REVIEW);
