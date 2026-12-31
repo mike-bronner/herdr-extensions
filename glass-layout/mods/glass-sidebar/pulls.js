@@ -620,6 +620,12 @@ export class Search {
     });
   }
 
+  settle(details) {
+    const own = pr => pr.prior && Object.hasOwn(details, pr.url);
+    if (!KINDS.some(kind => this.found[kind].some(own))) return;
+    this.found = { ...this.found, ...Object.fromEntries(KINDS.map(kind => [kind, this.found[kind].map(pr => own(pr) ? (({ prior, ...rest }) => rest)(pr) : pr)])) };
+  }
+
   shown() {
     return this.found;
   }

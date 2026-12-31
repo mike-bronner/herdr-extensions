@@ -399,6 +399,8 @@ export default class GlassSidebar extends View {
       await this.details.look(batches(asked), shared(DETAILS), this.details.asking, found.me, new Set(found.review.map(pr => pr.url)));
       const shown = this.details.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) save(DETAILS, shown);
+      this.search.settle(shown);
+      if (JSON.stringify(this.search.shown()) !== JSON.stringify(shared(SEARCH) ?? {})) save(SEARCH, this.search.shown());
     });
   }
 

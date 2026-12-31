@@ -15937,3 +15937,25 @@ test("a first start of this version reads the search and details the earlier ver
   assert.ok(kept(8));
   assert.ok(!globalThis.ids.includes(`${away(10)}-face-0`) && !globalThis.ids.includes(`${away(10)}-checks`));
 });
+
+test("a search card saved by the earlier version drops its prior facts in memory and in the saved search once its own details arrive, through later searches, while a card with no details yet keeps them", async () => {
+  const heavy = { reviewers: [{ name: "ada", state: "approved" }], review: "approved", decision: "APPROVED", quorum: true, checks: "passing", otherChecks: "passing", failedChecks: [], testChecks: [], mustPass: [], wholeReviews: true, namedRequests: true, conflicts: false, updated: NOW - HOUR, oid: "c0ffee", base: "main", branch: "feature", trunk: "main" };
+  save(SEARCH, { me: "mike", mine: [saved(7, { ...heavy, id: "PR_7" }), saved(8, { ...heavy, id: "PR_8" })], review: [], total: { mine: 2, review: 0 }, done: { mine: true, review: true } });
+  found.mine = [7, 8].map((n) => readyNode(n, { updatedAt: new Date(NOW - HOUR).toISOString() }));
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_8", (answer, key) => ({ code: 0, stdout: JSON.stringify({ ...answer, data: { ...answer.data, [key]: null } }), stderr: "" }));
+  const { view, tick } = await mount();
+  const priors = () => Object.fromEntries(store.get(SEARCH).mine.map((pr) => [pr.number, Object.hasOwn(pr, "prior")]));
+  await tick();
+  assert.deepEqual(priors(), { 7: true, 8: true });
+  await tick();
+  assert.ok(edited.includes("PR_8"));
+  assert.ok(Object.hasOwn(store.get(DETAILS), urlOf(7)) && !Object.hasOwn(store.get(DETAILS), urlOf(8)));
+  assert.deepEqual(priors(), { 7: false, 8: true });
+  Date.now = () => NOW + EVERY;
+  await tick();
+  assert.equal(searches.length, 2);
+  assert.deepEqual(priors(), { 7: false, 8: true });
+  const withPrior = new Set(view.search.shown().mine.filter((pr) => Object.hasOwn(pr, "prior")).map((pr) => pr.number));
+  assert.deepEqual([...withPrior], [8]);
+});
