@@ -4941,7 +4941,7 @@ test("with no press, two full searches and a local pull request are all asked ab
   assert.equal(lookups[0][0].find((a) => a.startsWith("i0=")), "i0=PR_412");
 });
 
-test("the details of every batch reach their cards, and a batch that fails keeps the saved marks of its unchanged cards and leaves the marks of the other", async () => {
+test("the details of every batch reach their cards, and in a round where one batch fails, its cards keep their saved marks while the other batch's new data shows", async () => {
   found.mine = Array.from({ length: CAP + 10 }, (_, i) => mine(1000 + i));
   threads.PR_1005 = detail([false], 0);
   threads[`PR_${1000 + CAP + 5}`] = detail([false], 0);
@@ -4956,11 +4956,14 @@ test("the details of every batch reach their cards, and a batch that fails keeps
   for (const n of [1005, 1000 + CAP + 5]) assert.ok(globalThis.labels.get(away(n)).includes(words), String(n));
   const real = globalThis.host.exec;
   globalThis.host.exec = async (command, args, options) => (command === "gh" && args.includes(`i0=PR_${1000 + CAP}`) ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }) : real(command, args, options));
+  threads.PR_1005 = detail([false, false], 0);
+  threads[`PR_${1000 + CAP + 5}`] = detail([], 0);
   Date.now = () => NOW + EVERY;
   await tick();
   await tick();
   draw(view);
-  assert.ok(globalThis.labels.get(away(1005)).includes(words));
+  const [two] = counted("threads", 2);
+  assert.ok(globalThis.labels.get(away(1005)).includes(two), globalThis.labels.get(away(1005)));
   assert.ok(globalThis.labels.get(away(1000 + CAP + 5)).includes(words));
 });
 
@@ -5250,6 +5253,18 @@ test("a branch read with a newer update time than the saved details runs the det
   assert.equal(lookups.length, 2);
 });
 
+test("a pull request that the search lists too runs the early details query when the branch read sees a newer head than the search", async () => {
+  found.mine = [waitingPull()];
+  const { tick } = await settledApart();
+  prs.feature = [waitingPull({ headRefOid: "beef", updatedAt: touched() })];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  assert.equal(searches.length, 2);
+  assert.equal(lookups.length, 2);
+  assert.deepEqual(askedIds(lookups[1]), ["PR_412"]);
+});
+
 test("a branch read with a new head commit runs the details query early too", async () => {
   const { view, tick } = await settledApart();
   prs.feature = [waitingPull({ headRefOid: "beef" })];
@@ -5287,7 +5302,7 @@ for (const [why, wrap] of Object.entries(lagging)) {
     await tick();
     assert.equal(lookups.length, 2);
     draw(view);
-    assert.equal(sectionOf(CARD), "section-idle");
+    assert.equal(sectionOf(CARD), why === "a failed answer" ? "section-waiting" : "section-idle");
     globalThis.host.exec = real;
     Date.now = () => NOW + EVERY + wait;
     await tick();
@@ -5541,7 +5556,7 @@ for (const [why, answer] of [
   });
 }
 
-test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, as the branch read or an earlier details read names them, when no earlier read found unresolved threads, and still counts 100 threads for every pull request", async () => {
+test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, as the branch read or an earlier details read names them, asks once more right after a details answer first names such a reviewer, when no earlier read found unresolved threads, and still counts 100 threads for every pull request", async () => {
   prs.feature = [open(412, FOUR)];
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "Team", name: "core", slug: "core" }] }), mine(8)];
   found.review = [asked(31, { latestReviews: [review("cy", "COMMENTED")] })];
@@ -5550,7 +5565,6 @@ test("the details query really sent asks for the first comment's author on at mo
   await tick();
   assert.equal(lookups.length, 1);
   assert.ok(!lookups[0][0][3].split(/ (?=p\d+: node\()/).find((one) => one.includes("timelineItems(")).includes("starters"));
-  Date.now = () => NOW + EVERY;
   await tick();
   await tick();
   assert.equal(lookups.length, 2);
@@ -5568,6 +5582,8 @@ test("the details query really sent asks for the first comment's author on at mo
     assert.ok(!part(id).includes("comments(") && !part(id).includes("starters"), id);
   }
   assert.equal(query.split("comments(first: 1)").length - 1, 2);
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(lookups.length, 2);
 });
 
 test("the hover overlay keeps every ring and spoken label from details saved without the addressed list, and grays a ring from details saved with it", async () => {
@@ -5600,7 +5616,6 @@ test("on cards on GitHub only and on local cards alike, a bot or person matches 
   await tick();
   draw(view);
   const before = { local: local0, away: statusRings(away(7), 3) };
-  Date.now = () => NOW + EVERY;
   await tick();
   await tick();
   draw(view);
@@ -5626,7 +5641,6 @@ test("a card on GitHub only that asks for Mike's review grays the ring of a revi
   const before = statusRings(away(31), 4);
   assert.equal(new Set(before).size, 4);
   assert.deepEqual(before, local0);
-  Date.now = () => NOW + EVERY;
   await tick();
   await tick();
   draw(view);
@@ -12697,7 +12711,9 @@ test("the details query asks for the author, and your own comment on your pull r
   const facts = viaDetails(mine(7, { latestReviews: [review("mike", "COMMENTED"), review("ada", "COMMENTED")], latestOpinionatedReviews: [review("mike", "APPROVED")], reviewRequests: [] }));
   assert.deepEqual(facts.reviewers, [{ name: "ada", state: "commented" }]);
   const unknown = viaDetails({ ...mine(7, { latestReviews: [review("mike", "COMMENTED")] }), author: null });
-  assert.deepEqual([unknown.reviewers, unknown.wholeReviews], [null, false]);
+  assert.deepEqual([unknown.reviewers, unknown.wholeReviews, unknown.namedRequests], [[{ name: "mike", state: "commented" }], false, false]);
+  const broken = readDetails(JSON.stringify({ data: { p0: mine(7, { latestReviews: [review("ada", "COMMENTED")] }) }, errors: [{ path: ["p0", "author"] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.deepEqual([broken.reviewers, broken.wholeReviews], [null, false]);
 });
 
 test("a reviewer known only from the details read gets their avatar downloaded too", async () => {
@@ -14784,7 +14800,7 @@ test("once the hold's time limit passes with no answer, the card follows today's
   assert.equal(shownChecks(cardPull(mounted.view)), "failing");
 });
 
-test("after a restart in the middle of a hold, the card stays held, a failed details query ends the hold at once, and a restart after the time limit shows today's rules", async () => {
+test("after a restart in the middle of a hold, the card stays held, a failed details query keeps the hold until its time limit, and a restart after the time limit shows today's rules", async () => {
   const extra = HELD_CHECKS["an optional failure"];
   const first = await heldApart(extra);
   await changedOnGitHub(first, waitingPull({ ...extra, updatedAt: touched() }));
@@ -14805,6 +14821,10 @@ test("after a restart in the middle of a hold, the card stays held, a failed det
   const asked = lookups.length;
   for (let i = 0; i < 3; i++) await failing.tick();
   assert.ok(lookups.length > asked);
+  draw(failing.view);
+  assert.equal(sectionOf(CARD), WAITING);
+  Date.now = () => NOW + EVERY + HOLD;
+  await failing.tick();
   draw(failing.view);
   assert.equal(sectionOf(CARD), "section-idle");
 });
@@ -15776,7 +15796,7 @@ test("a pull request with no details yet shows with no checks mark, no faces and
   assert.ok(globalThis.labels.get(away(9)).includes("checks failing") && globalThis.labels.get(away(9)).includes("ada, requested changes"));
 });
 
-test("a search answer that brings a newer version before the details keeps a known card's section, marks, badges and faces, also when that version's details fail", async () => {
+test("a search answer that brings a newer head before the details keeps a known card's faces, marks and badges for 2 minutes at most, through unanswered rounds, and never reads it as ready on the earlier commit", async () => {
   found.mine = [readyNode(7, { closingIssuesReferences: [issue(99)], assignees: [{ login: "mike" }] })];
   threads.PR_7 = { ...detail([false], 0), linked: linkedNode() };
   const { view, tick } = await mount();
@@ -15787,22 +15807,51 @@ test("a search answer that brings a newer version before the details keeps a kno
   const before = shown();
   assert.ok(before[0].startsWith(REASON.ready), before[0]);
   assert.ok(before[1].includes(`${id}-face-0`) && before[1].includes(`${id}-pr`));
-  found.mine = [readyNode(7, { closingIssuesReferences: [issue(99)], assignees: [{ login: "mike" }], reviewDecision: "REVIEW_REQUIRED", headRefOid: "beef", updatedAt: new Date(NOW).toISOString(), latestReviews: [], latestOpinionatedReviews: [], statusCheckRollup: [run_("FAILURE")] })];
-  const held = parkDetails();
+  found.mine = [readyNode(7, { closingIssuesReferences: [issue(99)], assignees: [{ login: "mike" }], reviewDecision: "APPROVED", headRefOid: "beef", updatedAt: new Date(NOW).toISOString(), latestReviews: [], latestOpinionatedReviews: [], statusCheckRollup: [run_("FAILURE")] })];
+  failDetails();
   Date.now = () => NOW + EVERY;
   await tick();
   draw(view);
   assert.equal(searches.length, 2);
-  assert.deepEqual(shown(), before);
+  const held = shown();
+  assert.ok(!held[0].startsWith(REASON.ready) && held[0].includes("checks passing") && held[0].includes("ada, approved"), held[0]);
+  assert.deepEqual(held.slice(1), before.slice(1));
+  const asked = lookups.length;
+  for (const later of [1000, SOON + 1000, 2 * SOON + 2000, HOLD - 1]) {
+    Date.now = () => NOW + EVERY + later;
+    await tick();
+    await tick();
+    draw(view);
+    assert.deepEqual(shown(), held);
+  }
+  assert.ok(lookups.length - asked >= 3);
+  Date.now = () => NOW + EVERY + HOLD;
   await tick();
-  assert.ok(held.length > 0);
   draw(view);
-  assert.deepEqual(shown(), before);
-  held.splice(0).forEach((release) => release({ code: 1, stdout: "", stderr: "gh: timed out" }));
-  await settle();
-  await settle();
+  const after = globalThis.labels.get(id);
+  assert.ok(!after.startsWith(REASON.ready) && !after.includes("checks passing") && !after.includes("ada"), after);
+  assert.ok(!globalThis.ids.includes(`${id}-face-0`) && !globalThis.ids.includes(`${id}-checks`));
+});
+
+test("a search card keeps the time it first listed a head commit across later search answers for that head, and starts again for a new head", () => {
+  const search = new Search(null), pr = viaSearch(readyNode(7));
+  const first = search.carried([pr], NOW, []);
+  assert.equal(first[0].seen, NOW);
+  search.found = { ...search.found, mine: first };
+  assert.equal(search.carried([{ ...pr, updated: pr.updated + 1000 }], NOW + HOUR, [])[0].seen, NOW);
+  assert.equal(search.carried([{ ...pr, oid: "beef" }], NOW + HOUR, [])[0].seen, NOW + HOUR);
+});
+
+test("a pull request whose author GitHub returns as null shows its reviewers' faces once its details are in", async () => {
+  found.review = [asked(31, { author: null, latestReviews: [review("ada", "APPROVED")], latestOpinionatedReviews: [review("ada", "APPROVED")] })];
+  const { view, tick } = await mount();
+  await tick();
   draw(view);
-  assert.deepEqual(shown(), before);
+  assert.ok(!globalThis.ids.includes(`${away(31)}-face-0`));
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${away(31)}-face-0`));
+  assert.ok(globalThis.labels.get(away(31)).includes("ada, approved"), globalThis.labels.get(away(31)));
 });
 
 test("after the details for the newer version arrive, the card shows that version's checks, reviewers and section", async () => {
@@ -15821,20 +15870,26 @@ test("after the details for the newer version arrive, the card shows that versio
   assert.ok(label.startsWith(REASON.review) && label.includes("checks failing") && !label.includes("ada"), label);
 });
 
-test("withDetails applies current facts as they are, holds older facts with their own decision and approval for a newer search version, takes the waiting time from the facts, and leaves a pull request with no facts as the search read it", () => {
+test("withDetails applies current facts as they are, holds the facts of the same head with no time limit, holds an earlier head's facts for 2 minutes from the search's first listing and never as approved, and leaves a pull request with no facts as the search read it", () => {
   const pr = { ...viaSearch(readyNode(7)), requested: NOW - HOUR }, light = readSearch(JSON.stringify({ data: { viewer: { login: "mike" }, mine: { issueCount: 1, nodes: [lighten(readyNode(7))] }, review: { issueCount: 0, nodes: [] } } })).mine[0];
   const facts = { reviewers: [{ name: "ada", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: light.updated, oid: light.oid, decision: "APPROVED", requested: NOW - 2 * HOUR };
-  assert.equal(withDetails(light, null), light);
+  assert.equal(withDetails(light, null, NOW), light);
   assert.deepEqual([light.checks, light.reviewers, light.review, light.quorum], [null, [], null, null]);
-  const fresh = withDetails(light, facts);
+  const fresh = withDetails(light, facts, NOW);
   assert.deepEqual([fresh.checks, fresh.review, fresh.quorum, fresh.reviewers, fresh.requested], ["passing", "approved", true, facts.reviewers, NOW - 2 * HOUR]);
-  const newer = { ...light, oid: "beef", updated: light.updated + 1000, decision: "REVIEW_REQUIRED" };
-  const held = withDetails(newer, facts);
-  assert.deepEqual([held.checks, held.review, held.quorum, held.decision, held.reviewers, held.oid, held.updated], ["passing", "approved", true, "APPROVED", facts.reviewers, "beef", newer.updated]);
+  const touched = withDetails({ ...light, updated: light.updated + 1000, decision: "APPROVED" }, facts, NOW + 10 * HOUR);
+  assert.deepEqual([touched.checks, touched.review, touched.quorum, touched.reviewers], ["passing", "approved", true, facts.reviewers]);
+  const newer = { ...light, oid: "beef", updated: light.updated + 1000, decision: "APPROVED", seen: NOW };
+  const held = withDetails(newer, facts, NOW + HOLD - 1);
+  assert.deepEqual([held.checks, held.review, held.quorum, held.decision, held.reviewers, held.oid, held.updated], ["passing", null, null, "APPROVED", facts.reviewers, "beef", newer.updated]);
+  assert.equal(withDetails(newer, facts, NOW + HOLD), newer);
+  const unseen = { ...newer, seen: undefined };
+  assert.equal(withDetails(unseen, facts, NOW), unseen);
+  assert.deepEqual(withDetails({ ...newer, prior: facts }, null, NOW + 1000).reviewers, facts.reviewers);
   const { decision: _, requested: __, ...older } = facts;
-  const plain = withDetails({ ...newer, requested: NOW - HOUR }, older);
+  const plain = withDetails({ ...newer, decision: "REVIEW_REQUIRED", requested: NOW - HOUR }, older, NOW + 1000);
   assert.deepEqual([plain.decision, plain.review, plain.requested], ["REVIEW_REQUIRED", null, NOW - HOUR]);
-  assert.equal(Object.hasOwn(withDetails({ ...light, requested: NOW - HOUR }, { ...facts, requested: null }), "requested"), false);
+  assert.equal(Object.hasOwn(withDetails({ ...light, requested: NOW - HOUR }, { ...facts, requested: null }, NOW), "requested"), false);
   assert.equal(pr.requested, NOW - HOUR);
 });
 
@@ -15852,23 +15907,33 @@ test("details facts keep the review decision and the waiting time across a resta
   assert.ok(!Object.hasOwn(broken, "decision"));
 });
 
-test("a first start of this version reads the search and details the earlier version saved, keeps each card's state, and keeps a review request's waiting time once the light search answers", async () => {
-  const full = { me: "mike", mine: [saved(7, { reviewers: [{ name: "ada", state: "approved" }], review: "approved", decision: "APPROVED", quorum: true, checks: "passing", otherChecks: "passing", failedChecks: [], testChecks: [], mustPass: [], wholeReviews: true, namedRequests: true, conflicts: false, updated: NOW - HOUR, oid: "c0ffee", id: "PR_7", base: "main", branch: "feature", trunk: "main" })],
-    review: [saved(9, { author: "sam", reviewers: [{ name: "mike", state: "waiting" }], requested: NOW - 3 * HOUR, updated: NOW - HOUR, oid: "c0ffee", id: "PR_9", base: "main", branch: "feature", url: urlOf(9) })], total: { mine: 1, review: 1 }, done: { mine: true, review: true } };
+test("a first start of this version reads the search and details the earlier version saved, keeps each card's section, faces, checks mark and waiting time once the light search answers, with or without a details entry, and holds a card whose head changed for 2 minutes at most and never as ready", async () => {
+  const heavy = { reviewers: [{ name: "ada", state: "approved" }], review: "approved", decision: "APPROVED", quorum: true, checks: "passing", otherChecks: "passing", failedChecks: [], testChecks: [], mustPass: [], wholeReviews: true, namedRequests: true, conflicts: false, updated: NOW - HOUR, oid: "c0ffee", base: "main", branch: "feature", trunk: "main" };
+  const full = { me: "mike", mine: [saved(7, { ...heavy, id: "PR_7" }), saved(8, { ...heavy, id: "PR_8" }), saved(10, { ...heavy, id: "PR_10", oid: "dead" })],
+    review: [saved(9, { author: "sam", reviewers: [{ name: "mike", state: "waiting" }], requested: NOW - 3 * HOUR, updated: NOW - HOUR, oid: "c0ffee", id: "PR_9", base: "main", branch: "feature", url: urlOf(9) })], total: { mine: 3, review: 1 }, done: { mine: true, review: true } };
   save(SEARCH, full);
   save(DETAILS, { [urlOf(7)]: { threads: 0, behind: 0, facts: { reviewers: [{ name: "ada", state: "approved" }], checks: "passing", failedChecks: [], testChecks: [], otherChecks: "passing", mustPass: [], wholeReviews: true, namedRequests: true, quorum: true, trunk: "main", updated: NOW - HOUR, oid: "c0ffee" } } });
-  found.mine = [readyNode(7, { updatedAt: new Date(NOW - HOUR).toISOString() })];
+  found.mine = [7, 8, 10].map((n) => readyNode(n, { updatedAt: new Date(NOW - HOUR).toISOString() }));
   found.review = [asked(9, waiting(requestEvent("mike", 3 * HOUR)))];
   const { view, tick } = await mount();
   draw(view);
-  const before = [globalThis.labels.get(away(7)), globalThis.labels.get(away(9))];
-  assert.ok(before[0].startsWith(REASON.ready), before[0]);
+  for (const n of [7, 8, 10]) assert.ok(globalThis.labels.get(away(n)).startsWith(REASON.ready), globalThis.labels.get(away(n)));
   assert.ok(waitedFor(away(9), 3 * HOUR));
   parkDetails();
   await tick();
   draw(view);
   assert.equal(searches.length, 1);
-  assert.ok(globalThis.labels.get(away(7)).startsWith(REASON.ready));
-  assert.ok(globalThis.ids.includes(`${away(7)}-face-0`) && globalThis.ids.includes(`${away(7)}-checks`));
+  const kept = (n) => globalThis.ids.includes(`${away(n)}-face-0`) && globalThis.ids.includes(`${away(n)}-checks`) && globalThis.labels.get(away(n)).includes("checks passing");
+  for (const n of [7, 8]) {
+    assert.ok(globalThis.labels.get(away(n)).startsWith(REASON.ready), globalThis.labels.get(away(n)));
+    assert.ok(kept(n), String(n));
+  }
+  assert.ok(!globalThis.labels.get(away(10)).startsWith(REASON.ready), globalThis.labels.get(away(10)));
+  assert.ok(kept(10));
   assert.ok(waitedFor(away(9), 3 * HOUR));
+  Date.now = () => NOW + HOLD;
+  await tick();
+  draw(view);
+  assert.ok(kept(8));
+  assert.ok(!globalThis.ids.includes(`${away(10)}-face-0`) && !globalThis.ids.includes(`${away(10)}-checks`));
 });

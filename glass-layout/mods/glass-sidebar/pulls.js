@@ -298,7 +298,7 @@ function cleanPull(pr) {
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.branch), base: named(pr.base), trunk: named(pr.trunk), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees), ...(oidOf(pr.baseOid) && { baseOid: pr.baseOid }),
-    ...(Number.isFinite(pr.seen) && { seen: pr.seen }), ...(typeof pr.heldConflicts === "boolean" && { heldConflicts: pr.heldConflicts }),
+    ...(Number.isFinite(pr.seen) && { seen: pr.seen }), ...(typeof pr.heldConflicts === "boolean" && { heldConflicts: pr.heldConflicts }), ...(factsIn(pr.prior) && { prior: factsIn(pr.prior) }),
   };
 }
 
@@ -330,7 +330,8 @@ const pooled = async (items, work) => {
   return out;
 };
 
-export const askable = prs => [...new Map(prs.filter(pr => pr?.url && pr.id && (pr.fork || pr.base)).map(pr => [pr.url, pr])).values()];
+const newer = (a, b) => Number.isFinite(b.updated) && !(a.updated >= b.updated);
+export const askable = prs => [...prs.filter(pr => pr?.url && pr.id && (pr.fork || pr.base)).reduce((all, pr) => all.has(pr.url) && !newer(all.get(pr.url), pr) ? all : all.set(pr.url, pr), new Map()).values()];
 
 export const loginKey = name => named(name)?.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "") || null;
 
@@ -405,9 +406,9 @@ const requestedIn = (node, broken, me) => !Object.hasOwn(node, "timelineItems") 
 const factsOf = (node, broken, me) => {
   const updated = at(node.updatedAt), oid = named(node.headRefOid), author = named(node.author?.login);
   if (broken.has("") || broken.has("updatedAt") || broken.has("headRefOid") || updated === null || !oid) return null;
-  const x = extrasOf(node), reviews = author && !REVIEW_FIELDS.some(f => broken.has(f)) && Object.hasOwn(node, "latestOpinionatedReviews");
+  const x = extrasOf(node), reviews = !REVIEW_FIELDS.some(f => broken.has(f)) && Object.hasOwn(node, "latestOpinionatedReviews"), whole = reviews && Boolean(author);
   return {
-    reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false, namedRequests: reviews ? namedIn(flat(node).reviewRequests) : false,
+    reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: whole ? x.whole.reviews : false, namedRequests: whole ? namedIn(flat(node).reviewRequests) : false,
     checks: broken.has("commits") ? null : checksOf(x.statusCheckRollup, x.whole.checks), ...failuresOf(broken.has("commits") ? null : x.statusCheckRollup, x.whole.checks), updated, oid,
     quorum: quorumOf(node, GATED.some(f => broken.has(f))), mustPass: mustPassOf(node, GATED.some(f => broken.has(f))), trunk: trunkOf(node),
     ...(!broken.has("baseRef") && oidOf(node.baseRef?.target?.oid) && { baseOid: node.baseRef.target.oid }),
@@ -471,13 +472,15 @@ export const withFacts = (pr, facts, held = false) => {
   return { ...pr, reviewers, quorum: quorum ?? null, mustPass: facts.mustPass ?? null, trunk: facts.trunk ?? null, review: reviewOf(pr.decision, reviewers, quorum), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests, ...(facts.baseOid && { baseOid: facts.baseOid }) };
 };
 
-export const withDetails = (pr, facts) => {
-  if (!pr || !facts) return pr;
-  const fresh = current(pr, facts), decision = !fresh && Object.hasOwn(facts, "decision") ? facts.decision : pr.decision;
-  const { requested, ...known } = withFacts(fresh ? pr : { ...pr, oid: facts.oid, updated: facts.updated, decision }, facts);
-  const when = Object.hasOwn(facts, "requested") ? facts.requested : requested;
-  return { ...known, oid: pr.oid, updated: pr.updated, ...(Number.isFinite(when) && { requested: when }) };
+export const withDetails = (pr, facts, now = Date.now()) => {
+  const known = facts ?? pr?.prior;
+  if (!pr || !known || !current(pr, known) && known.oid !== pr.oid && !holdsAt(pr, now)) return pr;
+  const { requested, ...shown } = current(pr, known) ? withFacts(pr, known) : withFacts({ ...pr, reviewers: known.reviewers ?? pr.reviewers }, known, true);
+  const when = Object.hasOwn(known, "requested") ? known.requested : requested;
+  return { ...shown, ...(Number.isFinite(when) && { requested: when }) };
 };
+
+const heavy = pr => (pr.reviewers.length > 0 || pr.checks !== null || typeof pr.quorum === "boolean") && factsIn(pr) || null;
 
 export const LAST = 200;
 const sameVersion = (a, b) => a.oid === b.oid && a.updated === b.updated && a.url === b.url;
@@ -612,8 +615,8 @@ export class Search {
   carried(list, now, rivals) {
     const before = new Map(KINDS.flatMap(kind => Array.isArray(this.found?.[kind]) ? this.found[kind] : []).map(pr => [pr.url, pr]));
     return list.map(pr => {
-      const was = before.get(pr.url), kept = keptConflicts(pr, was, now, rivals);
-      return kept && !Number.isFinite(kept.requested) && Number.isFinite(was?.requested) ? { ...kept, requested: was.requested } : kept;
+      const was = before.get(pr.url), kept = keptConflicts(pr, was, now, rivals), prior = was && (was.prior ?? heavy(was));
+      return kept && { ...kept, seen: sameHead(kept, was) && Number.isFinite(was.seen) ? was.seen : now, ...(!Number.isFinite(kept.requested) && Number.isFinite(was?.requested) && { requested: was.requested }), ...(prior && { prior }) };
     });
   }
 
@@ -652,8 +655,8 @@ export class Details extends Search {
   }
 
   async look(groups, seen = this.found, asking = this.asking, me = null, review = new Set()) {
-    const found = {}, prior = seen && typeof seen === "object" ? seen : {};
-    let failed = false;
+    const found = {}, answered = new Set(), prior = seen && typeof seen === "object" ? seen : {};
+    let failed = false, late = false;
     const reads = await pooled(groups, async asked => {
       let read = {};
       try {
@@ -666,6 +669,8 @@ export class Details extends Search {
           r = await ask(false);
         }
         read = readDetails(r.stdout, asked, me);
+        for (const pr of asked) answered.add(pr.url);
+        late ||= asked.some(pr => Object.hasOwn(read, pr.url) && starting(pr, detailOf(read, pr.url)) && !starting(pr, detailOf(seen, pr.url)));
       } catch {
         failed = true;
       }
@@ -673,9 +678,9 @@ export class Details extends Search {
       return read;
     });
     for (const read of reads) Object.assign(found, read);
-    for (const [url, version] of asking) if (Object.hasOwn(found, url)) found[url] = { ...found[url], asked: version };
+    for (const [url, version] of asking) if (answered.has(url) && Object.hasOwn(found, url)) found[url] = { ...found[url], asked: version };
     this.found = found;
-    this.wait = failed ? RETRY : EVERY;
+    this.wait = failed ? RETRY : late ? 0 : EVERY;
     this.at = Date.now();
     this.pending = false;
   }

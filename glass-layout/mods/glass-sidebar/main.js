@@ -1080,15 +1080,16 @@ export default class GlassSidebar extends View {
   }
 
   heldKeys(now = Date.now()) {
-    const pulls = this.kept.pulls.of(stampOf(PULLS), () => shared(PULLS));
-    return Object.entries(pulls.raw && typeof pulls.raw === "object" ? pulls.raw : {}).filter(([, pr]) => holdsAt(pr, now)).map(([key]) => key).join("\n");
+    const pulls = this.kept.pulls.of(stampOf(PULLS), () => shared(PULLS)), search = this.kept.search.of(stampOf(SEARCH), () => shared(SEARCH));
+    const all = [...Object.entries(pulls.raw && typeof pulls.raw === "object" ? pulls.raw : {}), ...[...search.mine, ...search.review].map(pr => [pr.url, pr])];
+    return all.filter(([, pr]) => holdsAt(pr, now)).map(([key]) => key).join("\n");
   }
 
   saved() {
     const all = shared(STAMPS), at = key => stampOf(key, all), now = Date.now(), held = this.heldNow = this.heldKeys(now);
     const looks = this.kept.looks.of(`${at(AVATARS)}:${at(DETAILS)}`, () => [shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(at(PULLS), () => shared(PULLS)), search = this.kept.search.of(at(SEARCH), () => shared(SEARCH));
     if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls || this.ownPulls.search !== search || this.ownPulls.held !== held) this.ownPulls = { looks, pulls, search, held, by: new Map() };
-    if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false)), review: search.review.map(pr => this.dress(pr, looks, false)) } };
+    if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search || this.foundPulls.held !== held) this.foundPulls = { looks, search, held, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false, now)), review: search.review.map(pr => this.dress(pr, looks, false, now)) } };
     const by = this.ownPulls.by, prOf = (repo, branch) => {
       const key = headKey(repo, branch);
       if (!by.has(key)) by.set(key, this.dress(withConflicts(pullOf(pulls.raw, repo, branch), [...search.mine, ...search.review]), looks, true, now));
@@ -1100,7 +1101,7 @@ export default class GlassSidebar extends View {
   dress(pr, { faces, details }, branch, now = Date.now()) {
     if (!pr) return pr;
     this.dressed++;
-    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? heldConflicts(withFacts(pr, facts, holding(pr, facts, asked, now)), now) : withDetails(pr, facts);
+    const { facts, linked, asked, ...seen } = detailOf(details, pr.url), known = branch ? heldConflicts(withFacts(pr, facts, holding(pr, facts, asked, now)), now) : withDetails(pr, facts, now);
     return { ...known, ...seen, issue: withIssue(known.issue, linked), authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: known.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
   }
 
